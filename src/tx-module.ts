@@ -1,25 +1,17 @@
-// The txbuilder entry of @odatano/nightgate-tx, loaded on first use. Each feature names the version it
-// needs, so an old install fails with that instead of a bare resolution error.
-let modulePromise: Promise<any> | undefined;
+// The txbuilder entry of @odatano/nightgate-tx, loaded on first use: it brings the ledger and the wallet SDK.
+import type { PreparedCall } from '@odatano/nightgate-tx/txbuilder';
 
-export async function loadTxModule(feature: string, minVersion: string): Promise<any> {
-  modulePromise ??= import('@odatano/nightgate-tx/txbuilder').catch((err) => {
-    modulePromise = undefined;
-    throw new Error(
-      `${feature} needs @odatano/nightgate-tx >= ${minVersion} next to the MCP server (npm install @odatano/nightgate-tx): ` +
-      (err instanceof Error ? err.message : String(err)),
-    );
-  });
+export type TxModule = typeof import('@odatano/nightgate-tx/txbuilder');
+
+let modulePromise: Promise<TxModule> | undefined;
+
+export function txModule(): Promise<TxModule> {
+  modulePromise ??= import('@odatano/nightgate-tx/txbuilder');
+  modulePromise.catch(() => { modulePromise = undefined; });
   return modulePromise;
 }
 
-/** One named export of the module; absent = the installed version predates the feature. */
-export async function txExport<T>(name: string, feature: string, minVersion: string): Promise<T> {
-  const mod = await loadTxModule(feature, minVersion);
-  if (typeof mod?.[name] !== 'function') {
-    throw new Error(
-      `${feature} needs @odatano/nightgate-tx >= ${minVersion}; the installed version has no ${name} (npm install @odatano/nightgate-tx@latest)`,
-    );
-  }
-  return mod[name] as T;
+/** A call on any contract, as a builder takes it. The client types `args` for the vault's circuits only. */
+export function contractCall(call: { circuitId: string; args: unknown[]; witnesses: object }): PreparedCall {
+  return call as PreparedCall;
 }

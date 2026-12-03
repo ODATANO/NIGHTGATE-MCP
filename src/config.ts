@@ -1,4 +1,10 @@
-import { txExport } from './tx-module.js';
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import type { ConnectOptions } from '@odatano/nightgate-tx/client';
+import type { CreateTxBuilderInput } from '@odatano/nightgate-tx/txbuilder';
+import { defaultSeedFile } from './seed.js';
+import { txModule } from './tx-module.js';
 
 /**
  * Server configuration from the environment. The connection variables (ODATANO_ACCESS_*) are the same for
@@ -44,6 +50,8 @@ export interface NightgateMcpConfig {
   zkCacheDir?: string;
   /** Set to prove contract circuits on a proof server instead of in-process wasm. */
   proofServerUrl?: string;
+  /** The one directory the `file` and `outFile` tool arguments read and write; default ~/.nightgate-mcp/tx. */
+  txDir: string;
   /** 64 hex; optional, default the network's entry in SANDBOX_VAULTS; the attestation-vault-32 a call without contractAddress targets. */
   sandboxVault?: string;
 
@@ -56,6 +64,29 @@ export interface NightgateMcpConfig {
   // ---- call_contract ----
   /** The lineage packages call_contract may load, from NIGHTGATE_CALL_PACKAGES; every installed one when unset. */
   callPackages?: string[];
+}
+
+/** The path with links, letter case and short names resolved, as far as it exists. */
+function realPath(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(realPath(parent), basename(path));
+  }
+}
+
+/** What places the transaction directory and the two secret files. */
+export type TxDirConfig = Pick<NightgateMcpConfig, 'txDir' | 'seedFile' | 'swapStateFile'>;
+
+/** Refuses a transaction directory that also holds the seed file or the swap state, whatever the spelling of its path. */
+export function assertTxDirApart(config: TxDirConfig): void {
+  const txDir = realPath(resolve(config.txDir));
+  const secretFiles = [['NIGHTGATE_SEED_FILE', config.seedFile ?? defaultSeedFile()], ['NIGHTGATE_SWAP_STATE_FILE', config.swapStateFile]] as const;
+  for (const [name, file] of secretFiles) {
+    // A tool argument names files of this directory, so the seed and the wallet state never lie in it.
+    if (file && realPath(dirname(resolve(file))) === txDir) throw new Error(`NIGHTGATE_TX_DIR ${config.txDir} holds the file of ${name}: give the transaction files a directory of their own`);
+  }
 }
 
 /** True for a host that never leaves the machine. */
@@ -96,6 +127,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): NightgateMcpCo
   if (sandboxVault && !/^[0-9a-f]{64}$/.test(sandboxVault)) {
     throw new Error(`Invalid NIGHTGATE_SANDBOX_VAULT: ${env.NIGHTGATE_SANDBOX_VAULT} (a contract address, 64 hex)`);
   }
+  const txDir = resolve(env.NIGHTGATE_TX_DIR || join(homedir(), '.nightgate-mcp', 'tx'));
+  assertTxDirApart({ txDir, seedFile: env.NIGHTGATE_SEED_FILE || undefined, swapStateFile: env.NIGHTGATE_SWAP_STATE_FILE || undefined });
   const servicePath = env.NIGHTGATE_SERVICE_PATH ?? '/odata/v4/midnight';
   const direct = !!username || !!token?.startsWith('ngat_');
   return {
@@ -117,6 +150,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): NightgateMcpCo
     zkConfigBaseUrl: env.NIGHTGATE_ZK_CONFIG_BASE_URL || undefined,
     zkCacheDir: env.NIGHTGATE_ZK_CACHE_DIR || undefined,
     proofServerUrl: env.NIGHTGATE_PROOF_SERVER_URL || undefined,
+    txDir,
     sandboxVault,
     swapStateFile: env.NIGHTGATE_SWAP_STATE_FILE || undefined,
     swapMaxInputs,
@@ -125,7 +159,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): NightgateMcpCo
 }
 
 /** The NIGHTGATE connection as the txbuilder's `api` option takes it: same host, same credentials. */
-export function apiConnectOptions(config: NightgateMcpConfig): Record<string, unknown> {
+export function apiConnectOptions(config: NightgateMcpConfig): ConnectOptions {
   const agent = config.token?.startsWith('ngat_');
   return {
     baseUrl: config.baseUrl,
@@ -146,7 +180,7 @@ export function canSyncWallet(config: NightgateMcpConfig): boolean {
 export async function walletIndexer(config: NightgateMcpConfig): Promise<{ indexerHttpUrl: string; indexerWsUrl: string } | null> {
   if (config.indexerHttpUrl && config.indexerWsUrl) return { indexerHttpUrl: config.indexerHttpUrl, indexerWsUrl: config.indexerWsUrl };
   if (!isGatewayKey(config)) return null;
-  const gatewayIndexerUrls = await txExport<(api: Record<string, unknown>) => { indexerHttpUrl: string; indexerWsUrl: string } | null>('gatewayIndexerUrls', 'the wallet sync through the gateway', '0.20.0');
+  const { gatewayIndexerUrls } = await txModule();
   return gatewayIndexerUrls({ baseUrl: config.baseUrl, token: config.token });
 }
 
@@ -160,7 +194,7 @@ export const NO_INDEXER = 'the wallet has no indexer to sync its coins from: use
 export function builderChainOptions(
   config: NightgateMcpConfig,
   sync?: { walletSync: 'coins'; indexer: { indexerHttpUrl: string; indexerWsUrl: string } },
-): Record<string, unknown> {
+): Pick<CreateTxBuilderInput, 'api' | 'indexerHttpUrl' | 'indexerWsUrl' | 'nodeUrl' | 'walletSync'> {
   const walletSync = sync?.walletSync ?? false;
   if (config.indexerHttpUrl && config.indexerWsUrl && config.nodeUrl) {
     return { indexerHttpUrl: config.indexerHttpUrl, indexerWsUrl: config.indexerWsUrl, nodeUrl: config.nodeUrl, walletSync };

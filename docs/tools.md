@@ -30,7 +30,7 @@ names what replaced it, for example `compiledArtifactRef is renamed to contractN
 | `prepare_document_proof`, `prepare_membership_set` | Build proof inputs: salted content tree, set root |
 | `anchor_document` | Anchor a document hash, optionally with its content root, in one call |
 | `submit_vault_call` | Any vault call in one call: ZK claims over a hidden field, claims across two documents, disclosure, document ids |
-| `build_sponsorable_transaction`, `get_attester_identity` | Build a vault call and keep the bytes under a `txId` or in `outFile`, for a sponsor elsewhere. The attester id, shielded keys and NIGHT address of the seed |
+| `build_sponsorable_transaction`, `get_attester_identity` | Build a vault call and keep the bytes under a `txId`, with `outFile` also in a new file, for a sponsor elsewhere. The attester id, shielded keys and NIGHT address of the seed |
 | `sponsor_unbound_transaction`, `sponsor_finalized_transaction` | Hand bytes built elsewhere to a sponsor, by `txId` or `file`, and wait for the job |
 | `get_swap_wallet`, `read_swap_offer` | What the local wallet holds, shielded coins and NIGHT; what an offer gives and wants |
 | `build_swap_offer`, `take_swap_offer`, `revert_swap_offer` | Build one half of a shielded swap locally, take an offer, release a half |
@@ -44,6 +44,15 @@ names what replaced it, for example `compiledArtifactRef is renamed to contractN
 | `get_usage` | What the key has left and what each call cost. Free |
 | `analytics_*` | Midnight aggregates via ODATANO ASTRA, when the host serves it |
 
+`file` and `outFile` name a file in the transaction directory
+(`NIGHTGATE_TX_DIR`, default `~/.nightgate-mcp/tx`): a file name of letters,
+digits, dot, dash and underscore, or the path of a file directly in that
+directory. No other path is read or written. `outFile` creates a new file and
+never overwrites one; the answer carries its path as `file`. When the file
+cannot be written, the error names the `txId` the built bytes are held under.
+To sponsor a transaction built by another program, put its file into that
+directory.
+
 Errors carry the server's HTTP status and `code` (`INVALID_ARGUMENT`, ...).
 
 ## What a write returns
@@ -56,15 +65,25 @@ Errors carry the server's HTTP status and `code` (`INVALID_ARGUMENT`, ...).
 | `result` | The job result, for a swap `swap`, for a mint `tokenType` |
 | `errorCode`, `errorMessage`, `next` | Why it failed and what to do |
 | `statusError` | With `pending`: why the status could not be read |
-| `check` | `{ tool, args }`: the call that shows the effect on-chain |
+| `check` | `{ tool, args }`: the call that shows the effect on-chain. Absent on a failed job, unless its transaction may be on chain |
 | `receipt` | A swap or transfer the block confirmed: the instance's signed statement of the chain facts and the terms. The tool waits for the block; null when that wait ran out first, the same call again fetches it |
 | `idempotencyKey` | The key the server got: the caller's with a suffix that names the call, or one made here when none was given |
 | `deduplicated`, `dedupe` | The job an earlier identical call started; nothing new was sent |
 | `seed` | Only once, when this call created the seed file |
 
-`failed` with `CHAIN_EXECUTION_FAILED`: the transaction is on-chain but its
-contract call did not apply, usually because another call changed the same
-contract in that block. Run the tool again. It builds against the new state.
+What `next` says on a failed job follows `errorCode`:
+
+| Case | Codes | What to do |
+|---|---|---|
+| On chain, not applied | `CHAIN_EXECUTION_FAILED`, `CHAIN_EXECUTION_FAILED_UNCONFIRMED`, `TX_FAILED` | Usually another call changed the same contract in that block. Run the tool again; it builds against the new state |
+| Nothing on chain | `BROADCAST_NOT_INCLUDED`, `POOL_INVALID`, `REJECTED`, `SPONSOR_ATTEMPT_REJECTED`, a node reject such as `1010/104`. On a job without `txId` also `LEASE_EXPIRED`, `NETWORK_OR_TIMEOUT`, `PROCESS_RESTART_BEFORE_BROADCAST`, `PROCESS_RESTART_BEFORE_EXECUTION`, `SPONSOR_DUST_UNAVAILABLE`, `SPONSOR_POLICY_UNAVAILABLE`, `SUBMIT_INTENT_TIMEOUT`, `WORKER_ROTATING` | Run the tool again with the same arguments; it builds a new transaction |
+| Nothing sent | Any other code on a job without `txId` | Fix what `errorMessage` names, then run the tool again |
+| Possibly on chain | Any other code on a job with `txId` | Run `check`, or look at `get_swap_wallet` for coins, before running the tool again: a new run sends a new transaction |
+
+`sponsor_unbound_transaction` and `sponsor_finalized_transaction` build
+nothing. Where the table says to run the tool again for a new transaction,
+build it again, with `build_sponsorable_transaction` or the program that
+built it, and sponsor the new one. The same bytes are not sent a second time.
 
 A tool that was cut off, for example by a client timeout, or that came back
 `pending`: run it again with the same arguments. It picks up the job it

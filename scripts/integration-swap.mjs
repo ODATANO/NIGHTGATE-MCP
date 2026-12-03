@@ -49,6 +49,7 @@ const wallet = {
   coins: async () => [{ tokenType: A, amount: 700n }, { tokenType: A, amount: 300n }, { tokenType: B, amount: 900n }],
   spendable: async (tokenType) => (tokenType === A ? 1000n : tokenType === B ? 900n : 0n),
   pendingBalances: async () => (halfCount ? { [A]: 1355n, [C]: 145n } : {}),
+  pending: async () => [],
   buildHalf: async ({ give, want, bind = true }) => { calls.built.push({ give, want, bind }); return halfOf(give, want, bind); },
   takeOffer: async ({ offer, expect }) => {
     if (expect && (String(expect.gives.amount) !== '1000' || expect.gives.tokenType !== A)) {

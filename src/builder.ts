@@ -4,12 +4,13 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { builderChainOptions, type NightgateMcpConfig } from './config.js';
-import { txExport } from './tx-module.js';
-import { holdBuilt, writeTxFile, type TxBytesInfo } from './built.js';
+import { txModule, type TxModule } from './tx-module.js';
+import { keepBuilt, newTxFilePath, type TxBytesInfo } from './built.js';
 import { ensureSeed } from './seed.js';
 import { setStage } from './jobs.js';
-import type * as TxBuilderModule from '@odatano/nightgate-tx/txbuilder';
+import type { CreateTxBuilderInput, TxBuilder } from '@odatano/nightgate-tx/txbuilder';
 import type * as CallsModule from '@odatano/nightgate-tx/calls';
+import type { DocPair, MerkleProof, PreparedCall } from '@odatano/nightgate-tx/calls';
 
 /**
  * Call kinds this tool can prepare, one per attestation-vault helper. A prove* call keeps the private inputs
@@ -49,10 +50,10 @@ export interface BuildInput {
    * returns it per field. Never persisted, never sent to the server: it is
    * consumed by the local prover and only the proof leaves this process.
    */
-  merkleProof?: Record<string, unknown>;
+  merkleProof?: MerkleProof;
   /** Cross-root witness bundle { schema, openingA, openingB } for the two comparison calls. */
-  docPair?: Record<string, unknown>;
-  /** Where to write the built bytes as base64, for a hand-over outside this process. */
+  docPair?: DocPair;
+  /** Name of a new file in the transaction directory for the built bytes as base64, for a hand-over outside this process. */
   outFile?: string;
 }
 
@@ -70,49 +71,37 @@ export interface BuildOutput extends TxBytesInfo {
 }
 
 interface TxModules {
-  createTxBuilder: (opts: any) => Promise<any>;
-  computeRecordKey: typeof TxBuilderModule.computeRecordKey;
+  createTxBuilder: TxModule['createTxBuilder'];
+  computeRecordKey: TxModule['computeRecordKey'];
   calls: typeof CallsModule;
-  Contract: unknown;
+  Contract: NonNullable<CreateTxBuilderInput['contractClass']>;
 }
 
 const modules = new Map<BuildableArtifact, Promise<TxModules>>();
-const builders = new Map<BuildableArtifact, Promise<any>>();
+const builders = new Map<BuildableArtifact, Promise<TxBuilder>>();
 
 async function loadModules(ref: BuildableArtifact = DEFAULT_ARTIFACT): Promise<TxModules> {
   let entry = modules.get(ref);
   if (!entry) {
     entry = (async (): Promise<TxModules> => {
-      try {
-        const [tx, calls, vault] = await Promise.all([
-          import('@odatano/nightgate-tx/txbuilder'),
-          import('@odatano/nightgate-tx/calls'),
-          ref === 'attestation-vault-32'
-            ? import('@odatano/nightgate-tx/attestation-vault-32')
-            : import('@odatano/nightgate-tx/attestation-vault'),
-        ]);
-        return {
-          createTxBuilder: tx.createTxBuilder as any,
-          computeRecordKey: tx.computeRecordKey,
-          calls,
-          Contract: (vault as any).Contract,
-        };
-      } catch (err) {
-        modules.delete(ref);
-        throw new Error(
-          `local building of '${ref}' needs @odatano/nightgate-tx >= 0.25.3 next to the MCP server ` +
-          '(npm install @odatano/nightgate-tx): ' + (err instanceof Error ? err.message : String(err)),
-        );
-      }
+      const [tx, calls, vault] = await Promise.all([
+        txModule(),
+        import('@odatano/nightgate-tx/calls'),
+        ref === 'attestation-vault-32'
+          ? import('@odatano/nightgate-tx/attestation-vault-32')
+          : import('@odatano/nightgate-tx/attestation-vault'),
+      ]);
+      return { createTxBuilder: tx.createTxBuilder, computeRecordKey: tx.computeRecordKey, calls, Contract: vault.Contract };
     })();
+    entry.catch(() => modules.delete(ref));
     modules.set(ref, entry);
   }
   return entry;
 }
 
 /** One builder per vault lineage, created on first use: the two slot widths need separate classes, keys and caches. */
-async function getBuilder(config: NightgateMcpConfig, ref: BuildableArtifact = DEFAULT_ARTIFACT): Promise<any> {
-  await ensureSeed(config);
+async function getBuilder(config: NightgateMcpConfig, ref: BuildableArtifact = DEFAULT_ARTIFACT): Promise<TxBuilder> {
+  const seedHex = await ensureSeed(config);
   let entry = builders.get(ref);
   if (!entry) {
     entry = (async () => {
@@ -123,8 +112,8 @@ async function getBuilder(config: NightgateMcpConfig, ref: BuildableArtifact = D
       const zkBase = ref === DEFAULT_ARTIFACT && config.zkConfigBaseUrl
         ? config.zkConfigBaseUrl
         : `${config.baseUrl}/zk-config/${ref}`;
-      const opts: Record<string, unknown> = {
-        seedHex: config.seedHex,
+      const opts: CreateTxBuilderInput = {
+        seedHex,
         networkId: network,
         ...builderChainOptions(config),
         zkConfigBaseUrl: zkBase,
@@ -158,7 +147,7 @@ function hexParam(params: Record<string, string | number>, key: string): string 
  * Map the tool's flat params onto the typed prepare* helper of the call kind. A proof helper takes the RECORD KEY:
  * `recordKey` as given, else recordKey(attesterId ?? this builder, payloadHash).
  */
-async function prepareCall(mods: TxModules, input: BuildInput, attestationSecret: Uint8Array, ownAttesterId: string): Promise<unknown> {
+async function prepareCall(mods: TxModules, input: BuildInput, attestationSecret: Uint8Array, ownAttesterId: string): Promise<PreparedCall> {
   const { calls } = mods;
   const p = input.params;
   const slotWidth = (input.contractName ?? DEFAULT_ARTIFACT) === 'attestation-vault-32' ? 32 : 16;
@@ -177,11 +166,11 @@ async function prepareCall(mods: TxModules, input: BuildInput, attestationSecret
   };
   const witness = (what: string) => {
     if (!input.merkleProof) throw new Error(`call '${input.call}' needs merkleProof (${what}); take it from prepare_document_proof`);
-    return input.merkleProof as any;
+    return input.merkleProof;
   };
   const pair = () => {
     if (!input.docPair) throw new Error(`call '${input.call}' needs docPair { schema, openingA, openingB } from prepare_document_proof`);
-    return input.docPair as any;
+    return input.docPair;
   };
   switch (input.call) {
     case 'proveFieldPredicate': {
@@ -189,32 +178,32 @@ async function prepareCall(mods: TxModules, input: BuildInput, attestationSecret
       if (![0, 1].includes(op)) throw new Error('params.op must be 0 (lessOrEqual) or 1 (greaterOrEqual)');
       return calls.prepareProveFieldPredicate({
         recordKey: await recordKey(), fieldKey: hexParam(p, 'fieldKey'),
-        threshold: BigInt(p.threshold as string | number), op: BigInt(op),
+        threshold: BigInt(p.threshold), op: BigInt(op),
         merkleProof: witness('fieldValue, fieldSalt, siblings, dirs'), attestationSecret, slotWidth,
-      } as any);
+      });
     }
     case 'proveFieldEquality':
       return calls.prepareProveFieldEquality({
         recordKey: await recordKey(), fieldKey: hexParam(p, 'fieldKey'),
         expectedDigest: hexParam(p, 'expectedDigest'),
         merkleProof: witness('fieldSalt, siblings, dirs'), attestationSecret, slotWidth,
-      } as any);
+      });
     case 'proveFieldMembership':
       return calls.prepareProveFieldMembership({
         recordKey: await recordKey(), fieldKey: hexParam(p, 'fieldKey'),
         setRoot: hexParam(p, 'setRoot'),
         merkleProof: witness('fieldDigest, fieldSalt, siblings, dirs, setProof'), attestationSecret, slotWidth,
-      } as any);
+      });
     case 'proveFieldsUnchangedExcept':
       return calls.prepareProveFieldsUnchangedExcept({
         recordKeyA: await recordKeyA(), recordKeyB: await recordKeyB(),
         allowedMask: Number(p.allowedMask), docPair: pair(), attestationSecret, slotWidth,
-      } as any);
+      });
     case 'proveFieldsDiffer':
       return calls.prepareProveFieldsDiffer({
         recordKeyA: await recordKeyA(), recordKeyB: await recordKeyB(),
         k: Number(p.k), docPair: pair(), attestationSecret, slotWidth,
-      } as any);
+      });
     case 'attest':
       return calls.prepareAttest({ payloadHash: hexParam(p, 'payloadHash'), metadataHash: hexParam(p, 'metadataHash'), attestationSecret });
     case 'anchorContentRoot':
@@ -237,22 +226,23 @@ async function prepareCall(mods: TxModules, input: BuildInput, attestationSecret
 export async function buildSponsorable(config: NightgateMcpConfig, input: BuildInput): Promise<BuildOutput> {
   const t0 = Date.now();
   const ref = input.contractName ?? DEFAULT_ARTIFACT;
+  const outFile = input.outFile ? await newTxFilePath(config.txDir, input.outFile) : undefined;
   setStage('preparing the builder and prover keys');
   const b = await getBuilder(config, ref);
   const mods = await loadModules(ref);
   const t1 = Date.now();
   setStage('proving');
-  const call = await prepareCall(mods, input, b.attestationSecret, String(b.attesterId));
-  const built = await b.buildSponsorable({ contractAddress: input.contractAddress, call, bind: input.bind ? true : false });
-  const b64 = String(input.bind ? built.finalizedTxB64 : built.unboundTxB64);
-  if (input.outFile) await writeTxFile(input.outFile, b64);
+  const call = await prepareCall(mods, input, b.attestationSecret, b.attesterId);
+  const built = await b.buildSponsorable({ contractAddress: input.contractAddress, call, bind: input.bind });
+  const b64 = built.bound ? built.finalizedTxB64 : built.unboundTxB64;
+  const held = await keepBuilt(b64, outFile);
   const out: BuildOutput = {
-    ...holdBuilt(b64),
+    ...held,
     channel: input.bind ? 'bound' : 'unbound',
-    ...(input.outFile ? { file: input.outFile } : {}),
-    attesterId: String(b.attesterId),
-    provingMode: String(b.provingMode ?? (config.proofServerUrl ? 'server' : 'wasm')),
-    serializedBytes: Number(built.serializedBytes ?? 0),
+    ...(outFile ? { file: outFile } : {}),
+    attesterId: b.attesterId,
+    provingMode: b.provingMode,
+    serializedBytes: built.serializedBytes,
     buildMs: Date.now() - t0,
     setupMs: t1 - t0,
     proveMs: Date.now() - t1,
@@ -276,14 +266,9 @@ export async function seedIdentity(config: NightgateMcpConfig): Promise<SeedIden
   let entry = identities.get(key);
   if (!entry) {
     entry = (async () => {
-      const deriveIdentity = await txExport<(opts: { seedHex: string; networkId: string }) => Promise<any>>('deriveIdentity', 'identity derivation', '0.8.0');
+      const { deriveIdentity } = await txModule();
       const id = await deriveIdentity({ seedHex, networkId: config.network });
-      return {
-        attesterId: String(id.attesterId),
-        shieldedAddress: String(id.addresses?.shielded ?? ''),
-        coinPublicKey: String(id.shieldedKeys?.coinPublicKey ?? ''),
-        encryptionPublicKey: String(id.shieldedKeys?.encryptionPublicKey ?? ''),
-      };
+      return { attesterId: id.attesterId, shieldedAddress: id.addresses.shielded, ...id.shieldedKeys };
     })();
     entry.catch(() => identities.delete(key));
     identities.set(key, entry);
@@ -293,16 +278,10 @@ export async function seedIdentity(config: NightgateMcpConfig): Promise<SeedIden
 
 /** The caller's attester id (derived from the seed), without building anything. */
 export async function attesterIdentity(config: NightgateMcpConfig): Promise<{
-  attesterId: string; network: string; shieldedAddress?: string; nightAddress?: string; coinPublicKey?: string; encryptionPublicKey?: string;
+  attesterId: string; network: string; shieldedAddress: string; nightAddress: string; coinPublicKey: string; encryptionPublicKey: string;
 }> {
   const b = await getBuilder(config);
-  return {
-    attesterId: String(b.attesterId),
-    network: config.network,
-    ...(b.addresses?.shielded ? { shieldedAddress: String(b.addresses.shielded) } : {}),
-    ...(b.addresses?.night ? { nightAddress: String(b.addresses.night) } : {}),
-    ...(b.shieldedKeys ? { coinPublicKey: String(b.shieldedKeys.coinPublicKey), encryptionPublicKey: String(b.shieldedKeys.encryptionPublicKey) } : {}),
-  };
+  return { attesterId: b.attesterId, network: config.network, shieldedAddress: b.addresses.shielded, nightAddress: b.addresses.night, ...b.shieldedKeys };
 }
 
 /** Test seam / shutdown: release every lineage's builder connections. */
@@ -310,6 +289,6 @@ export async function closeBuilder(): Promise<void> {
   const open = [...builders.values()];
   builders.clear();
   for (const b of open) {
-    try { await (await b).close?.(); } catch { /* best effort */ }
+    try { await (await b).close(); } catch { /* best effort */ }
   }
 }

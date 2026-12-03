@@ -12,7 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { buildServer } from '../dist/server.js';
 import { loadConfig } from '../dist/config.js';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -56,6 +56,9 @@ function fail(message) {
 
 // a build tool that runs here must not leave a seed in the home directory
 process.env.NIGHTGATE_SEED_FILE ??= join(mkdtempSync(join(tmpdir(), 'nightgate-mcp-it-')), 'seed');
+process.env.NIGHTGATE_TX_DIR = mkdtempSync(join(tmpdir(), 'nightgate-mcp-it-tx-'));
+// Outside the live mode no check may reach a host, whatever .env names.
+if (process.env.NIGHTGATE_LIVE !== '1') process.env.ODATANO_ACCESS_URL = 'http://127.0.0.1:9';
 const config = loadConfig();
 const server = buildServer(config);
 const client = new Client({ name: 'integration-check', version: '0.0.0' });
@@ -108,6 +111,23 @@ if (!badVault.isError) fail('anchor_document accepted a contract address that is
 const smallVault = await call('anchor_document', { payloadHash: 'f'.repeat(64), contractName: 'attestation-vault' });
 if (!smallVault.isError || !/sandbox vaults are attestation-vault-32/.test(JSON.stringify(smallVault.content))) fail('a 16-slot anchor without an address fell back to the 32-slot sandbox');
 console.log('OK: anchor_document and submit_vault_call validate before building');
+
+// Transaction files: a tool reads and writes the transaction directory only, and overwrites nothing.
+const refusedText = (r) => (r.isError ? JSON.stringify(r.content) : '');
+const elsewhere = join(mkdtempSync(join(tmpdir(), 'nightgate-mcp-it-other-')), 'secret');
+writeFileSync(elsewhere, 'ab'.repeat(64));
+for (const [tool, file] of [['sponsor_unbound_transaction', elsewhere], ['sponsor_finalized_transaction', '../secret']]) {
+  const read = await call(tool, { file });
+  if (!/not a file in the transaction directory/.test(refusedText(read))) fail(`${tool} read ${file}: ${JSON.stringify(read).slice(0, 200)}`);
+}
+const taken = join(config.txDir, 'taken.tx');
+writeFileSync(taken, 'kept');
+const attest = { contractAddress: 'c'.repeat(64), call: 'attest', params: { payloadHash: 'f'.repeat(64), metadataHash: 'e'.repeat(64) } };
+const overwrite = await call('build_sponsorable_transaction', { ...attest, outFile: 'taken.tx' });
+if (!/exists already and is never overwritten/.test(refusedText(overwrite)) || readFileSync(taken, 'utf8') !== 'kept') fail(`build_sponsorable_transaction overwrote a file: ${JSON.stringify(overwrite).slice(0, 200)}`);
+const written = await call('build_sponsorable_transaction', { ...attest, outFile: elsewhere });
+if (!/not a file in the transaction directory/.test(refusedText(written)) || readFileSync(elsewhere, 'utf8') !== 'ab'.repeat(64)) fail(`build_sponsorable_transaction wrote outside the directory: ${JSON.stringify(written).slice(0, 200)}`);
+console.log('OK: file and outFile stay in the transaction directory, an existing file is kept');
 
 if (!config.token && !config.username) {
   const usage = await call('get_usage', {});

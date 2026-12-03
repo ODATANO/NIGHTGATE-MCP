@@ -5,10 +5,10 @@ import { holdNight } from './contract-call.js';
 import { setStage } from './jobs.js';
 import { ensureSeed } from './seed.js';
 import { lockStateFile, readUnshieldedState, SYNC_WAIT_MS, writeUnshieldedState } from './swap.js';
-import { txExport } from './tx-module.js';
-import type { CreateUnshieldedWalletInput, UnshieldedWallet } from '@odatano/nightgate-tx/txbuilder';
+import { txModule, type TxModule } from './tx-module.js';
+import type { UnshieldedWallet } from '@odatano/nightgate-tx/txbuilder';
 
-type CreateUnshieldedWallet = (opts: CreateUnshieldedWalletInput) => Promise<UnshieldedWallet>;
+type CreateUnshieldedWallet = TxModule['createUnshieldedWallet'];
 
 interface OpenWallet {
   wallet: UnshieldedWallet;
@@ -29,7 +29,7 @@ async function openWallet(config: NightgateMcpConfig): Promise<OpenWallet> {
   lockStateFile(config.swapStateFile);
   open ??= (async (): Promise<OpenWallet> => {
     try {
-      create ??= txExport<CreateUnshieldedWallet>('createUnshieldedWallet', 'payments to an unshielded address', '0.22.1');
+      create ??= txModule().then((tx) => tx.createUnshieldedWallet);
       const walletState = await readUnshieldedState(config);
       const wallet = await (await create)({ seedHex, networkId: config.network, ...indexer, ...(walletState ? { walletState } : {}) });
       const entry: OpenWallet = { wallet, synced: Promise.resolve(), isSynced: false, syncError: null, startedAt: Date.now() };
@@ -111,7 +111,7 @@ export interface BuiltUnshieldedTransfer {
   terms: { tokenType: string; amount: string; to: string };
   buildMs: number;
   /** Runs once the transfer's job settled: a landed one saves the wallet, a failed one gives its coins back. */
-  settle(outcome: 'landed' | 'failed'): Promise<void>;
+  settle: (outcome: 'landed' | 'failed') => Promise<void>;
 }
 
 /** A plain payment of `amount` atoms to the unshielded address `to`, for `sponsorTransfer`. `tokenType` defaults to NIGHT. */

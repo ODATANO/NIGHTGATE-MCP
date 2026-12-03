@@ -4,10 +4,11 @@ import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { builderChainOptions, type NightgateMcpConfig } from './config.js';
-import { txExport } from './tx-module.js';
+import { contractCall, txModule } from './tx-module.js';
 import { seedIdentity } from './builder.js';
 import { ensureSeed } from './seed.js';
 import { setStage } from './jobs.js';
+import type { CreateTxBuilderInput, TxBuilder } from '@odatano/nightgate-tx/txbuilder';
 
 const FACTORY_PACKAGE = '@odatano/contract-token-factory';
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -32,11 +33,14 @@ export interface MintBuild {
   buildMs: number;
 }
 
-let factoryModule: Promise<any> | undefined;
-let builder: Promise<any> | undefined;
+type FactoryModule = typeof import('@odatano/contract-token-factory');
 
-async function loadFactoryModule(): Promise<any> {
-  factoryModule ??= import(FACTORY_PACKAGE).catch((err) => {
+let factoryModule: Promise<FactoryModule> | undefined;
+let builder: Promise<TxBuilder> | undefined;
+
+// The factory package is an optional peer, so a missing one is named with its install command.
+async function loadFactoryModule(): Promise<FactoryModule> {
+  factoryModule ??= import('@odatano/contract-token-factory').catch((err) => {
     factoryModule = undefined;
     throw new Error(
       `minting needs ${FACTORY_PACKAGE} next to the MCP server (npm install ${FACTORY_PACKAGE}): ` +
@@ -47,11 +51,11 @@ async function loadFactoryModule(): Promise<any> {
 }
 
 /** One builder per process; the package resolves from this install, not the caller's cwd. */
-async function getFactoryBuilder(config: NightgateMcpConfig): Promise<any> {
+async function getFactoryBuilder(config: NightgateMcpConfig, seedHex: string): Promise<TxBuilder> {
   builder ??= (async () => {
-    const createTxBuilder = await txExport<(opts: Record<string, unknown>) => Promise<any>>('createTxBuilder', 'minting', '0.12.2');
-    const opts: Record<string, unknown> = {
-      seedHex: config.seedHex,
+    const { createTxBuilder } = await txModule();
+    const opts: CreateTxBuilderInput = {
+      seedHex,
       networkId: config.network,
       ...builderChainOptions(config),
       package: FACTORY_PACKAGE,
@@ -77,31 +81,27 @@ export async function buildMint(config: NightgateMcpConfig, input: MintInput): P
   if (foreign && !input.recipientEncryptionPublicKey) {
     throw new Error('minting to another wallet needs recipientEncryptionPublicKey as well: both keys of that wallet, as its get_attester_identity reports them');
   }
-  const [issuerSecretOf, prepareMint, tokenTypeOf] = await Promise.all([
-    txExport<(opts: { seedHex: string }) => Promise<string>>('tokenFactoryIssuerSecret', 'minting', '0.10.2'),
-    txExport<(input: Record<string, unknown>) => unknown>('prepareMint', 'minting', '0.10.2'),
-    txExport<(pure: unknown, input: Record<string, unknown>) => Promise<{ issuer: string; domain: string; type: string }>>('tokenTypeOf', 'minting', '0.10.2'),
-  ]);
+  const { tokenFactoryIssuerSecret, prepareMint, tokenTypeOf } = await txModule();
   const { pureCircuits } = await loadFactoryModule();
-  const issuerSecret = await issuerSecretOf({ seedHex });
+  const issuerSecret = await tokenFactoryIssuerSecret({ seedHex });
   const contractAddress = input.contractAddress.toLowerCase();
   const { issuer, domain, type } = await tokenTypeOf(pureCircuits, { issuerSecret, name: input.name, contractAddress });
   setStage('preparing the builder and prover keys');
-  const b = await getFactoryBuilder(config);
+  const b = await getFactoryBuilder(config, seedHex);
   setStage('proving');
   const built = await b.buildSponsorable({
     contractAddress,
-    call: prepareMint({ name: input.name, amount: input.amount, recipientCoinPublicKey: recipient, issuerSecret }),
+    call: contractCall(prepareMint({ name: input.name, amount: input.amount, recipientCoinPublicKey: recipient, issuerSecret })),
     ...(foreign ? { recipients: [{ coinPublicKey: recipient, encryptionPublicKey: String(input.recipientEncryptionPublicKey).toLowerCase() }] } : {}),
     bind: false,
   });
   return {
-    unboundTxB64: String(built.unboundTxB64),
+    unboundTxB64: built.unboundTxB64,
     tokenType: type,
     domain,
     issuerKey: issuer,
     recipientCoinPublicKey: recipient,
-    serializedBytes: Number(built.serializedBytes ?? 0),
+    serializedBytes: built.serializedBytes,
     buildMs: Date.now() - t0,
   };
 }
@@ -130,29 +130,25 @@ export interface BurnBuild {
 export async function buildBurn(config: NightgateMcpConfig, input: BurnInput): Promise<BurnBuild> {
   const seedHex = await ensureSeed(config);
   const t0 = Date.now();
-  const [issuerSecretOf, prepareBurn, tokenTypeOf] = await Promise.all([
-    txExport<(opts: { seedHex: string }) => Promise<string>>('tokenFactoryIssuerSecret', 'burning', '0.10.2'),
-    txExport<(input: Record<string, unknown>) => unknown>('prepareBurn', 'burning', '0.10.2'),
-    txExport<(pure: unknown, input: Record<string, unknown>) => Promise<{ issuer: string; domain: string; type: string }>>('tokenTypeOf', 'burning', '0.10.2'),
-  ]);
+  const { tokenFactoryIssuerSecret, prepareBurn, tokenTypeOf } = await txModule();
   const { pureCircuits } = await loadFactoryModule();
   const contractAddress = input.contractAddress.toLowerCase();
-  const naming = input.issuerKey ? { issuerKey: input.issuerKey.toLowerCase() } : { issuerSecret: await issuerSecretOf({ seedHex }) };
+  const naming = input.issuerKey ? { issuerKey: input.issuerKey.toLowerCase() } : { issuerSecret: await tokenFactoryIssuerSecret({ seedHex }) };
   const { issuer, domain, type } = await tokenTypeOf(pureCircuits, { ...naming, name: input.name, contractAddress });
   setStage('preparing the builder and prover keys');
-  const b = await getFactoryBuilder(config);
+  const b = await getFactoryBuilder(config, seedHex);
   setStage('proving');
   const built = await b.buildSponsorable({
     contractAddress,
-    call: prepareBurn({ domain, coin: { nonce: randomBytes(32).toString('hex'), color: type, value: input.amount } }),
+    call: contractCall(prepareBurn({ domain, coin: { nonce: randomBytes(32).toString('hex'), color: type, value: input.amount } })),
     bind: false,
   });
   return {
-    unboundTxB64: String(built.unboundTxB64),
+    unboundTxB64: built.unboundTxB64,
     tokenType: type,
     domain,
     issuerKey: issuer,
-    serializedBytes: Number(built.serializedBytes ?? 0),
+    serializedBytes: built.serializedBytes,
     buildMs: Date.now() - t0,
   };
 }
@@ -162,6 +158,6 @@ export async function closeFactoryBuilder(): Promise<void> {
   const open = builder;
   builder = undefined;
   if (open) {
-    try { await (await open).close?.(); } catch { /* best effort */ }
+    try { await (await open).close(); } catch { /* best effort */ }
   }
 }

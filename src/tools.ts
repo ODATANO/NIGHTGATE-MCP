@@ -39,8 +39,9 @@ const swapLeg = (what: string) => z.object({
 const legOut = (leg: { tokenType: string; amount: string | number }) => ({ tokenType: leg.tokenType.toLowerCase(), amount: String(leg.amount) });
 /** A swap half as it is handed over: offer file text or base64 of the serialized transaction. */
 const TX_ID = z.string().regex(/^[0-9a-f]{64}$/, 'txId must be the 64 hex characters a build tool returned').optional();
+const TX_DIR_HINT = 'the transaction directory (NIGHTGATE_TX_DIR, default ~/.nightgate-mcp/tx)';
 const TX_FILE = z.string().min(1).optional()
-  .describe('Path of a file holding the transaction, as base64 text or raw bytes (outFile of a build tool, or written by the txbuilder)');
+  .describe(`A file in ${TX_DIR_HINT} holding the transaction as base64 text or raw bytes: its name, or the path a build tool returned as file. No other directory is read`);
 const swapHalf = (what: string) => z.string().min(16)
   .describe(`${what}: offer file text (swapoffer1...) or base64 of the serialized, proven transaction`);
 const SWAP_HINT = 'A swap settles two shielded tokens between two wallets without a contract: each side builds one half ' +
@@ -66,7 +67,7 @@ const MAX_MASK = 0xffffffff;
 
 /** Names one request, so a repeat of it is recognised; witness and bytes enter only as a hash. */
 function callKey(...parts: unknown[]): string {
-  return createHash('sha256').update(JSON.stringify(parts, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v)
+  return createHash('sha256').update(JSON.stringify(parts, (_k, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v)
     ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v))).digest('hex');
 }
 
@@ -375,8 +376,8 @@ export function registerTools(server: McpServer, client: NightgateClient, config
   /** Hand bytes to a sponsor once and wait; the same bytes again pick up that job. */
   const sponsorOnce = async (action: string, body: Record<string, unknown>, idempotencyKey: string | undefined, extra: ToolExtra, check?: JobCheck) => {
     const key = callKey(action, body, idempotencyKey ?? null);
-    const started = await startSponsored(client, key, idempotencyKey, async (k) => ({ action, body: { ...body, idempotencyKey: k } }));
-    const job = await awaitJob(client, config, started.job, extra, check);
+    const started = await startSponsored(client, key, idempotencyKey, (k) => Promise.resolve({ action, body: { ...body, idempotencyKey: k } }));
+    const job = await awaitJob(client, config, started.job, extra, check, 'sends');
     if (chainOutcome(job) === 'failed') forgetStart(key);
     return markReused(job, started, !!idempotencyKey);
   };
@@ -489,7 +490,7 @@ export function registerTools(server: McpServer, client: NightgateClient, config
         'sponsor on another server or a later hand-over; submit_vault_call does build and submit ' +
         'in one go. The caller seed (NIGHTGATE_SEED_HEX, else the seed file) stays here, the ' +
         'attestation secret is derived from it, nothing secret leaves this machine. The fee-unpaid transaction stays in this process under the ' +
-        'returned txId (its sha256; characters and bytes alongside), or is written to outFile: ' +
+        'returned txId (its sha256; characters and bytes alongside); outFile also writes it to a new file in the transaction directory: ' +
         'UNBOUND by default (hand the txId to sponsor_unbound_transaction, parallel channel) or ' +
         'bound with bind:true (sponsor_finalized_transaction). The on-chain effect carries the attester id ' +
         'of THIS builder (returned). Proving takes 20-60 s in-process (the first call also ' +
@@ -527,7 +528,7 @@ export function registerTools(server: McpServer, client: NightgateClient, config
         contractName: z.enum(BUILDABLE_ARTIFACTS).optional()
           .describe("Vault lineage to build against, defaults to 'attestation-vault-32' (the hosted sandbox vaults). Use 'attestation-vault' for a 16-slot vault: it has its own circuits, so the builder loads that contract class and fetches ITS prover keys from the server's /zk-config. The address must belong to the lineage named here"),
         outFile: z.string().min(1).optional()
-          .describe('Also write the built bytes as base64 to this path, for a sponsor tool on another server (its file argument)'),
+          .describe(`Also write the built bytes as base64 to a new file of this name in ${TX_DIR_HINT}, for a sponsor tool on another server (its file argument). An existing file is never overwritten; the answer carries the path as file`),
       }),
     },
     run(async (args) => {
@@ -580,7 +581,7 @@ export function registerTools(server: McpServer, client: NightgateClient, config
       }),
     },
     run(async (args, extra) => {
-      const { b64, sent } = await resolveTxSource({ txId: args.txId, file: args.file, b64: args.finalizedTxB64 }, 'finalizedTxB64');
+      const { b64, sent } = await resolveTxSource({ txId: args.txId, file: args.file, b64: args.finalizedTxB64 }, 'finalizedTxB64', config);
       return { ...await sponsorOnce('sponsorFinalized', { finalizedTxB64: b64 }, args.idempotencyKey, extra), sent };
     }),
   );
@@ -609,7 +610,7 @@ export function registerTools(server: McpServer, client: NightgateClient, config
       }),
     },
     run(async (args, extra) => {
-      const { b64, sent } = await resolveTxSource({ txId: args.txId, file: args.file, b64: args.unboundTxB64 }, 'unboundTxB64');
+      const { b64, sent } = await resolveTxSource({ txId: args.txId, file: args.file, b64: args.unboundTxB64 }, 'unboundTxB64', config);
       return { ...await sponsorOnce('sponsorUnbound', { unboundTxB64: b64 }, args.idempotencyKey, extra), sent };
     }),
   );
@@ -717,7 +718,7 @@ export function registerTools(server: McpServer, client: NightgateClient, config
       if (!config) throw new Error('swaps are not configured for this server instance');
       const take = async () => {
         if (args.offerId) {
-          const row = await client.callFunction('getSwapOffer', { offerId: raw(args.offerId) }) as { offer?: unknown; status?: unknown };
+          const row = await client.callFunction<{ offer?: unknown; status?: unknown }>('getSwapOffer', { offerId: raw(args.offerId) });
           if (row.status !== 'open') throw new Error(`board offer ${args.offerId} is ${String(row.status)}, not open`);
           if (typeof row.offer !== 'string' || !(await sameOffer(args.offer, row.offer))) {
             throw new Error(`board offer ${args.offerId} carries another offer than the one passed: take the board's text, or drop offerId`);
@@ -771,7 +772,7 @@ export function registerTools(server: McpServer, client: NightgateClient, config
       if (!config) throw new Error('swaps are not configured for this server instance');
       if (args.id) return revertHalf(config, args.id);
       if (!args.offerId) throw new Error('pass id (a half listed by get_swap_wallet) or offerId (a board offer this wallet posted)');
-      const row = await client.callFunction('getSwapOffer', { offerId: raw(args.offerId) }) as { status?: unknown; offer?: unknown };
+      const row = await client.callFunction<{ status?: unknown; offer?: unknown }>('getSwapOffer', { offerId: raw(args.offerId) });
       return revertOffer(config, args.offerId, row);
     }),
   );
@@ -817,7 +818,7 @@ export function registerTools(server: McpServer, client: NightgateClient, config
           : takenHalves(args.halfId as string);
       }
       const key = callKey('sponsorSwap', halves, args.idempotencyKey ?? null);
-      const started = await startSponsored(client, key, args.idempotencyKey, async (k) => ({
+      const started = await startSponsored(client, key, args.idempotencyKey, (k) => Promise.resolve({
         action: 'sponsorSwap',
         body: { ...halves, idempotencyKey: k },
       }));
@@ -1205,7 +1206,9 @@ export function registerTools(server: McpServer, client: NightgateClient, config
       }),
     },
     run(async (args) => {
-      if (!config?.token && !config?.username) throw new Error('get_usage needs a key: set ODATANO_ACCESS_KEY (an oda_... key from https://api.odatano.dev)');
+      if (!config?.token && !config?.username) {
+        throw new Error(`get_usage needs a key: set ODATANO_ACCESS_KEY (an oda_... key from ${config?.baseUrl ?? 'the gateway'}, or the ngat_... grant of a direct instance)`);
+      }
       if (config && isGatewayKey(config)) return client.gatewayMe();
       return client.callFunction('getGrantUsage', { grantId: null, since: args.since ?? null, until: args.until ?? null });
     }),
@@ -1231,10 +1234,7 @@ function boardRows(result: unknown): unknown[] {
 /** The board's long-poll cap: NIGHTGATE holds an empty answer at most this long. */
 const BOARD_WAIT_MAX_MS = 25_000;
 
-/**
- * listSwapOffers with the seven parameters, null for the unused ones. `waitMs` is sent only
- * when set: a server before NIGHTGATE 0.38.0 refuses a parameter it does not declare.
- */
+/** listSwapOffers with its parameters, null for the unused ones. */
 function listOffers(client: NightgateClient, args: {
   givesType?: string; wantsType?: string; tag?: string; limit?: number; status?: string; since?: string; mine: boolean | null; waitMs?: number;
 }): Promise<unknown> {
@@ -1246,7 +1246,7 @@ function listOffers(client: NightgateClient, args: {
     status: args.status ?? null,
     since: args.since ?? null,
     mine: args.mine,
-    ...(args.waitMs === undefined ? {} : { waitMs: args.waitMs }),
+    waitMs: args.waitMs ?? null,
   });
 }
 

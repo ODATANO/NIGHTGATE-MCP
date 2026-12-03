@@ -1,7 +1,7 @@
 // Write starts: dedupe, idempotency keys, resends after a lost answer, refusals and the chain outcome.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { awaitJob, chainOutcome, markReused, startOnce, startSponsored } from '../../dist/jobs.js';
+import { awaitJob, chainOutcome, failureKind, markReused, readJobStatus, startOnce, startSponsored } from '../../dist/jobs.js';
 import { apiError, NightgateApiError } from '../../dist/client.js';
 
 const timeout = () => Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
@@ -166,6 +166,80 @@ test('a job is read by its id alone when no session is known', async () => {
   assert.deepEqual(client.calls[0].body.jobId, { $raw: 'j-plain' });
   assert.equal(client.calls[0].body.sessionId, undefined);
   assert.equal(client.calls[0].body.waitMs, 20_000);
+  assert.equal(client.calls[0].body.untilChain, true);
+});
+
+test('a read without a wait asks for no chain verdict either', async () => {
+  const client = fakeClient([{ jobId: 'j-now', status: 'running' }, { jobId: 'j-now', status: 'running' }]);
+  await readJobStatus(client, 'j-now', 's-1');
+  await readJobStatus(client, 'j-now', undefined, 0);
+  assert.deepEqual(client.calls.map((c) => Object.keys(c.body).sort()), [['jobId', 'sessionId'], ['jobId', 'sessionId']]);
+  assert.deepEqual(client.calls[0].body.sessionId, { $raw: 's-1' });
+});
+
+test('a failed job says by its code whether the same call may run again', async () => {
+  const check = { tool: 'verify_attestation', arguments: { payloadHash: 'f'.repeat(64) } };
+  const failed = (fields) => awaitJob(fakeClient([]), undefined, { jobId: 'j-failed', status: 'failed', ...fields }, undefined, check);
+
+  for (const errorCode of ['CHAIN_EXECUTION_FAILED', 'CHAIN_EXECUTION_FAILED_UNCONFIRMED', 'TX_FAILED']) {
+    const out = await failed({ errorCode, txId: 'ab'.repeat(32) });
+    assert.match(out.next, /on-chain but its contract call did not apply/, errorCode);
+    assert.equal(out.check, undefined);
+  }
+  for (const errorCode of ['BROADCAST_NOT_INCLUDED', 'LEASE_EXPIRED', 'SPONSOR_DUST_UNAVAILABLE', 'WORKER_ROTATING', '1010/104', '1010', '1014', '1016']) {
+    const out = await failed({ errorCode, txId: null });
+    assert.match(out.next, /^Nothing is on chain\. Run the tool again with the same arguments/, errorCode);
+    assert.equal(out.check, undefined);
+  }
+  const refused = await failed({ errorCode: 'SPONSOR_POLICY_REFUSED', errorMessage: 'circuit not sponsored', txId: null });
+  assert.match(refused.next, /^Nothing was sent\. Read errorCode and errorMessage/);
+  assert.equal(refused.check, undefined);
+
+  for (const errorCode of ['SUBMIT_AMBIGUOUS', 'RESULT_PERSIST_FAILED', 'A_CODE_OF_A_LATER_SERVER']) {
+    const out = await failed({ errorCode, txId: 'ab'.repeat(32) });
+    assert.match(out.next, /^The transaction may be on chain\. Run the call in `check` first/, errorCode);
+    assert.deepEqual(out.check, check);
+  }
+  const noCheck = await awaitJob(fakeClient([]), undefined, { jobId: 'j-swap', status: 'failed', errorCode: 'SUBMIT_AMBIGUOUS', txId: 'ab'.repeat(32) }, undefined);
+  assert.match(noCheck.next, /^The transaction may be on chain\. Look at its effect first/);
+  assert.equal(failureKind({ errorCode: '10101' }), 'refused');
+});
+
+test('a code that says nothing was sent is not trusted on a job that names a transaction', async () => {
+  const check = { tool: 'get_swap_wallet', args: {} };
+  const txId = 'ab'.repeat(32);
+  for (const errorCode of ['LEASE_EXPIRED', 'NETWORK_OR_TIMEOUT', 'WORKER_ROTATING', 'SUBMIT_INTENT_TIMEOUT', 'PROCESS_RESTART_BEFORE_BROADCAST', 'SPONSOR_DUST_UNAVAILABLE']) {
+    assert.equal(failureKind({ errorCode }), 'not-on-chain', errorCode);
+    const out = await awaitJob(fakeClient([]), undefined, { jobId: 'j-late', status: 'failed', errorCode, txId }, undefined, check);
+    assert.match(out.next, /^The transaction may be on chain\. Run the call in `check` first/, errorCode);
+    assert.deepEqual(out.check, check);
+  }
+  for (const errorCode of ['BROADCAST_NOT_INCLUDED', 'POOL_INVALID', 'REJECTED', 'SPONSOR_ATTEMPT_REJECTED', '1010/104']) {
+    assert.equal(failureKind({ errorCode, txId }), 'not-on-chain', errorCode);
+  }
+});
+
+test('a tool that only sends bytes says to build again, not to run it again', async () => {
+  const txId = 'ab'.repeat(32);
+  const sent = (fields) => awaitJob(fakeClient([]), undefined, { jobId: 'j-sent', ...fields }, undefined, undefined, 'sends');
+  const rebuild = /Build the transaction again(, with| against the new state, with) build_sponsorable_transaction or the program that built it, and sponsor the new one\./;
+
+  for (const job of [{ status: 'failed', errorCode: 'CHAIN_EXECUTION_FAILED', txId }, { status: 'succeeded', chainStatus: 'failure' }, { status: 'succeeded', chainStatus: 'dropped' }]) {
+    const out = await sent(job);
+    assert.match(out.next, /did not apply.* Do not send these bytes again\. Build the transaction again against the new state/, JSON.stringify(job));
+  }
+  for (const errorCode of ['1010/104', 'BROADCAST_NOT_INCLUDED', 'WORKER_ROTATING']) {
+    const out = await sent({ status: 'failed', errorCode });
+    assert.match(out.next, /^Nothing is on chain\. This tool builds nothing/, errorCode);
+    assert.match(out.next, rebuild, errorCode);
+  }
+  const unknown = await sent({ status: 'failed', errorCode: 'SUBMIT_AMBIGUOUS', txId });
+  assert.match(unknown.next, /if the effect is there, send nothing more; if not, build the transaction again/);
+  for (const out of [unknown, await sent({ status: 'failed', errorCode: '1016' }), await sent({ status: 'failed', errorCode: 'TX_FAILED', txId })]) {
+    assert.doesNotMatch(out.next, /[Rr]un (the tool|it) again/);
+  }
+  const refused = await sent({ status: 'failed', errorCode: 'SPONSOR_REFUSED', errorMessage: 'circuit not sponsored' });
+  assert.match(refused.next, /^Nothing was sent\. Read errorCode and errorMessage/);
 });
 
 test('an error body that names the job of a key conflict keeps it', () => {

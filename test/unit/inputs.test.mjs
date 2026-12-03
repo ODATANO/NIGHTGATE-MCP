@@ -23,7 +23,7 @@ test('coerceArgs turns tagged values and records what the wallet pays', () => {
 });
 
 test('coerceArgs refuses rounded numbers, empty NIGHT and deep nesting', () => {
-  assert.throws(() => coerceArgs([9007199254740993], []), /below 2\^53.*\$uint/);
+  assert.throws(() => coerceArgs([2 ** 53 + 2], []), /below 2\^53.*\$uint/);
   assert.throws(() => coerceArgs([1.5], []), /below 2\^53/);
   assert.throws(() => coerceArgs([{ $night: '0' }], []), /positive integer/);
   let deep = 1;

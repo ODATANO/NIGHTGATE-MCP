@@ -169,9 +169,7 @@ export class NightgateClient {
   private authHeaders(): Record<string, string> {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (this.config.token?.startsWith('ngat_')) {
-      // NIGHTGATE agent-grant token (0.14.0): travels in its own header so it
-      // never collides with the host app's transport auth. Basic credentials
-      // may accompany it when the host requires transport authentication.
+      // An agent grant travels in its own header, so basic credentials for the host's transport auth can go with it.
       headers['x-agent-token'] = this.config.token;
       if (this.config.username) {
         const basic = Buffer.from(`${this.config.username}:${this.config.password ?? ''}`).toString('base64');

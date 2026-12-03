@@ -24,7 +24,7 @@ async function readSeed(file: string): Promise<string | null> {
     text = (await readFile(file, 'utf8')).trim();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw new Error(`cannot read the seed file ${file}: ${(err as Error).message}`);
+    throw new Error(`cannot read the seed file ${file}: ${(err as Error).message}`, { cause: err });
   }
   if (!SEED_HEX.test(text)) throw new Error(`seed file ${file} must hold 128 hex characters, a 64-byte BIP39 seed`);
   return text.toLowerCase();

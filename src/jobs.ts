@@ -191,7 +191,7 @@ export function startSponsored(
     let conflicts = 0;
     for (let attempt = 1; ; attempt++) {
       try {
-        const job = await client.callAction(handover.action, handover.body) as Record<string, unknown>;
+        const job = await client.callAction<Record<string, unknown>>(handover.action, handover.body);
         unsent.delete(key);
         handover.onSent?.(job);
         return { ...job, ...(handover.info ?? {}), idempotencyKey };
@@ -221,7 +221,7 @@ export function startSponsored(
         if (unanswered(err)) {
           unsent.set(key, { handover, idempotencyKey, at: Date.now() });
           throw new Error(`the sponsor did not answer (${(err as Error)?.message ?? String(err)}); it may have taken the transaction. ` +
-            `Run the tool again with the same arguments: it sends the same transaction with idempotencyKey ${idempotencyKey} and gets that job; nothing is built twice.`);
+            `Run the tool again with the same arguments: it sends the same transaction with idempotencyKey ${idempotencyKey} and gets that job; nothing is built twice.`, { cause: err });
         }
         unsent.delete(key);
         await handover.onRefused?.().catch((e) => console.error(`nightgate-mcp: reserved coins not released: ${(e as Error).message}`));
@@ -243,22 +243,66 @@ export function markReused(job: Record<string, unknown>, started: Started, keyed
   };
 }
 
-/** What a failed job asks the caller to do next. */
-function nextStep(job: Record<string, unknown>): string | undefined {
-  if (job.status !== 'failed') return undefined;
-  if (job.errorCode === 'CHAIN_EXECUTION_FAILED') {
-    return 'The transaction is on-chain but its contract call did not apply, usually because another call changed the same contract in that block. Run the tool again; it builds against the new state.';
-  }
-  return 'Nothing was applied. Read errorCode and errorMessage, fix the input and run the tool again.';
+/** Codes of a failed job whose transaction is in a block without its effect. */
+const ON_CHAIN_NOT_APPLIED = new Set(['CHAIN_EXECUTION_FAILED', 'CHAIN_EXECUTION_FAILED_UNCONFIRMED', 'TX_FAILED']);
+/** Codes by which the node or the chain refused the transaction: no block holds it. */
+const REFUSED_BY_CHAIN = new Set(['BROADCAST_NOT_INCLUDED', 'POOL_INVALID', 'REJECTED', 'SPONSOR_ATTEMPT_REJECTED']);
+/** Codes of a failed job that stopped before it sent a transaction. */
+const NOT_SENT = new Set([
+  'LEASE_EXPIRED', 'NETWORK_OR_TIMEOUT', 'PROCESS_RESTART_BEFORE_BROADCAST', 'PROCESS_RESTART_BEFORE_EXECUTION',
+  'SPONSOR_DUST_UNAVAILABLE', 'SPONSOR_POLICY_UNAVAILABLE', 'SUBMIT_INTENT_TIMEOUT', 'WORKER_ROTATING',
+]);
+/** A reject of the node by its own number, such as 1010/104: no block took the transaction. */
+const NODE_REJECT = /^10(10(\/\d+)?|14|16)$/;
+
+/** What a failed job left behind, by its code. With a transaction named, a code that says nothing was sent or is not known here counts as possibly on chain. */
+export function failureKind(job: Record<string, unknown>): 'not-applied' | 'not-on-chain' | 'refused' | 'unknown' {
+  const code = typeof job.errorCode === 'string' ? job.errorCode : '';
+  if (ON_CHAIN_NOT_APPLIED.has(code)) return 'not-applied';
+  if (REFUSED_BY_CHAIN.has(code) || NODE_REJECT.test(code)) return 'not-on-chain';
+  if (job.txId) return 'unknown';
+  return NOT_SENT.has(code) ? 'not-on-chain' : 'refused';
 }
 
-/** Reads a job's status once. `waitMs` lets the server hold the answer until the job moves. The session is sent when known. */
+/** How a tool repeats a failed call: it builds a new transaction, or it only sends bytes built elsewhere. */
+export type Repeat = 'builds' | 'sends';
+
+const BUILD_AGAIN = 'with build_sponsorable_transaction or the program that built it, and sponsor the new one';
+/** The part of `next` that says how to repeat the call. */
+const AGAIN = {
+  builds: {
+    newState: 'Run the tool again; it builds against the new state.',
+    newTransaction: 'Run the tool again with the same arguments; it builds a new transaction.',
+    afterLook: 'do not run the tool again; if not, run it again and it sends a new transaction.',
+  },
+  sends: {
+    newState: `Do not send these bytes again. Build the transaction again against the new state, ${BUILD_AGAIN}.`,
+    newTransaction: `This tool builds nothing, and the same bytes can fail the same way. Build the transaction again, ${BUILD_AGAIN}.`,
+    afterLook: `send nothing more; if not, build the transaction again, ${BUILD_AGAIN}.`,
+  },
+} as const;
+
+/** What a failed job asks the caller to do next. */
+function nextStep(job: Record<string, unknown>, check: JobCheck | undefined, repeat: Repeat): string | undefined {
+  if (job.status !== 'failed') return undefined;
+  const again = AGAIN[repeat];
+  switch (failureKind(job)) {
+    case 'not-applied':
+      return `The transaction is on-chain but its contract call did not apply, usually because another call changed the same contract in that block. ${again.newState}`;
+    case 'not-on-chain':
+      return `Nothing is on chain. ${again.newTransaction} If it fails the same way, errorMessage names the cause.`;
+    case 'refused':
+      return 'Nothing was sent. Read errorCode and errorMessage, fix what they name and run the tool again.';
+    default:
+      return `The transaction may be on chain. ${check ? 'Run the call in `check` first' : 'Look at its effect first, for coins with get_swap_wallet'}: ` +
+        `if the effect is there, ${again.afterLook}`;
+  }
+}
+
+/** Reads a job's status once. With `waitMs` the server holds the answer until the job moved and the chain gave its verdict. The session is sent when known. */
 export function readJobStatus(client: NightgateClient, jobId: string, sessionId: string | undefined, waitMs?: number): Promise<JobStatus> {
-  return client.callFunction<JobStatus>('getJobStatus', {
-    jobId: raw(jobId),
-    sessionId: sessionId ? raw(sessionId) : undefined,
-    waitMs: waitMs && waitMs > 0 ? waitMs : undefined,
-  });
+  const wait = waitMs && waitMs > 0 ? { waitMs, untilChain: true } : {};
+  return client.callFunction<JobStatus>('getJobStatus', { jobId: raw(jobId), sessionId: sessionId ? raw(sessionId) : undefined, ...wait });
 }
 
 async function readJob(client: NightgateClient, config: NightgateMcpConfig | undefined, jobId: string, sessionId: string | undefined): Promise<Record<string, unknown>> {
@@ -275,6 +319,7 @@ export async function awaitJob(
   start: Record<string, unknown>,
   extra: ToolExtra | undefined,
   check?: JobCheck,
+  repeat: Repeat = 'builds',
 ): Promise<Record<string, unknown>> {
   const { jobId } = start;
   if (typeof jobId !== 'string') return start;
@@ -298,10 +343,10 @@ export async function awaitJob(
     // a server that answered at once did not wait: pause before asking again
     if (Date.now() - t0 < 1_000) await sleep(3_000);
   }
-  return outcome(job, check, statusError);
+  return outcome(job, check, statusError, repeat);
 }
 
-function outcome(job: Record<string, unknown>, check?: JobCheck, statusError?: string): Record<string, unknown> {
+function outcome(job: Record<string, unknown>, check: JobCheck | undefined, statusError: string | undefined, repeat: Repeat): Record<string, unknown> {
   const { sessionId: _s, result, ...rest } = job;
   const out: Record<string, unknown> = { ...rest };
   if (result !== undefined && result !== null) out.result = result;
@@ -316,13 +361,13 @@ function outcome(job: Record<string, unknown>, check?: JobCheck, statusError?: s
   } else if (chainPending(job)) {
     out.next = 'The transaction is sent; the block has not confirmed it yet. Run this tool again with the same arguments to wait for it; it submits nothing new.';
   } else if (chainOutcome(job) === 'failed') {
-    out.next = `The sponsor sent the transaction but the chain reports it as ${String(job.chainStatus)}: its effect did not apply. Run the tool again; it builds against the new state.`;
+    out.next = `The sponsor sent the transaction but the chain reports it as ${String(job.chainStatus)}: its effect did not apply. ${AGAIN[repeat].newState}`;
   }
   const timings = { ...(isRecord(job.timings) ? job.timings : {}), ...(settled(job) ? serverTimings(job) : {}) };
   if (Object.keys(timings).length) out.timings = timings;
-  const step = nextStep(job);
+  const step = nextStep(job, check, repeat);
   if (step) out.next = step;
-  if (check && job.status !== 'failed') out.check = check;
+  if (check && (job.status !== 'failed' || failureKind(job) === 'unknown')) out.check = check;
   return out;
 }
 

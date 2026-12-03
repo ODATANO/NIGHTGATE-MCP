@@ -5,6 +5,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The README says which NIGHTGATE the current version needs.
 
+## [0.25.0] - 2026-12-03
+
+Needs NIGHTGATE 0.47.0 and `@odatano/nightgate-tx` 0.27.0.
+
+### Breaking
+
+- `file` of `sponsor_unbound_transaction` and `sponsor_finalized_transaction`
+  and `outFile` of `build_sponsorable_transaction` name a file in one
+  directory, `NIGHTGATE_TX_DIR` (default `~/.nightgate-mcp/tx`): a file name,
+  or the path of a file directly in it. Any other path is refused.
+- `outFile` creates a new file and never overwrites one. The answer carries
+  its path as `file`.
+- `file` reads a regular file of at most 4 MiB.
+- The server does not start when `NIGHTGATE_TX_DIR` is the directory of the
+  seed file or of `NIGHTGATE_SWAP_STATE_FILE`, also under another spelling or
+  behind a link. A sponsor tool checks the same before it reads a file.
+- An `outFile` that cannot be written fails the call. The error names the
+  `txId` the built bytes are held under.
+- The peer range of `@odatano/contract-token-factory` is `^0.3.0`, the build
+  for ledger 9.
+
+### Fixed
+
+- A write holds one request until the chain gave its verdict on the job,
+  where it asked every 3 seconds once the job had succeeded.
+- `next` of a failed job follows its error code. On chain without effect:
+  run the tool again. Nothing on chain, such as `BROADCAST_NOT_INCLUDED` or a
+  node reject: run it again with the same arguments. Nothing sent: fix what
+  the message names. Possibly on chain: look first, and the answer keeps
+  `check`. A code that says nothing was sent, such as `LEASE_EXPIRED`, counts
+  as possibly on chain when the job carries a `txId`.
+- `next` of `sponsor_unbound_transaction` and `sponsor_finalized_transaction`
+  says to build the transaction again and to sponsor the new one, where it
+  said to run the tool again.
+- The start message and `get_usage` without a key name the configured host.
+- `.env.example` names the analytics path `/odata/v4/analytics`.
+- docs/configuration.md links the CHANGELOG.
+
+### Changed
+
+- `@odatano/nightgate-tx` is pinned to 0.27.0, since `npx` installs without
+  a lockfile.
+- The builders and wallets are typed with the client's types. The checks for
+  client versions before 0.27.0 are gone.
+- `npm run check:release` runs the build, the linter, the unit tests, the
+  offline integration and a check of versions and tarball. `prepublishOnly`
+  and CI run it.
+
 ## [0.24.2] - 2026-11-26
 
 Needs NIGHTGATE 0.47.0 and `@odatano/nightgate-tx` 0.26.0.
@@ -653,7 +701,7 @@ Needs NIGHTGATE 0.32.0.
   four, so an `.mcp.json` needs one key for both chains and no URL. The
   other `NIGHTGATE_*` variables (network, seed, indexer, zk-config, proof
   server, timeout, service path) are unchanged.
-- **Gateway error bodies reach the agent.** The ODATANO ACCESS gateway
+- **Gateway error bodies reach the agent.** The gateway
   answers with `{ error: "<text>", ...detail }`; the client now keeps the
   text as the message and hands the detail (`unitsLeft`, `price`, the
   `topup` hint, `products`, `validUntil`, `retryAfterSeconds` from
@@ -669,8 +717,8 @@ Needs NIGHTGATE 0.32.0.
 
 ### Changed
 
-- **The ODATANO ACCESS key (`oda_…`) is the documented credential.**
-  `api.nightgate.dev` is the ODATANO ACCESS gateway since 2026-09-18: it
+- **The gateway key (`oda_…`) is the documented credential.**
+  `api.nightgate.dev` is the ODATANO gateway since 2026-09-18: it
   meters the key in units, swaps in the NIGHTGATE agent grant underneath and
   fronts ODATANO with the same key. Set `NIGHTGATE_BASE_URL=https://api.nightgate.dev`
   and `NIGHTGATE_TOKEN=oda_…`; the key goes as a plain `Authorization: Bearer`.

@@ -7,9 +7,10 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { NO_INDEXER, walletIndexer, type NightgateMcpConfig } from './config.js';
-import { txExport } from './tx-module.js';
+import { txModule, type TxModule } from './tx-module.js';
 import { ensureSeed } from './seed.js';
 import { chainOutcome, rememberJob, setStage } from './jobs.js';
+import type { SwapTerms, SwapWallet } from '@odatano/nightgate-tx/txbuilder';
 
 export interface SwapLeg {
   tokenType: string;
@@ -22,34 +23,18 @@ export interface SwapTermsOut {
   outputs?: number;
 }
 
-interface TxSwapModule {
-  createSwapWallet: (opts: Record<string, unknown>) => Promise<any>;
-  readSwapTerms: (tx: unknown) => any;
-  decodeOffer: (input: string) => Promise<{ tx: unknown; bound: boolean; bytes: Uint8Array }>;
-}
+type TxSwapModule = Pick<TxModule, 'createSwapWallet' | 'readSwapTerms' | 'decodeOffer'>;
 
-let modulePromise: Promise<TxSwapModule> | undefined;
+/** Set by a test in place of the client's module. */
+let swapModule: TxSwapModule | undefined;
 
 async function loadSwapModule(): Promise<TxSwapModule> {
-  modulePromise ??= (async (): Promise<TxSwapModule> => {
-    try {
-      const [createSwapWallet, readSwapTerms, decodeOffer] = await Promise.all([
-        txExport<TxSwapModule['createSwapWallet']>('createSwapWallet', 'swaps', '0.8.0'),
-        txExport<TxSwapModule['readSwapTerms']>('readSwapTerms', 'swaps', '0.8.0'),
-        txExport<TxSwapModule['decodeOffer']>('decodeOffer', 'swaps', '0.8.0'),
-      ]);
-      return { createSwapWallet, readSwapTerms, decodeOffer };
-    } catch (err) {
-      modulePromise = undefined;
-      throw err;
-    }
-  })();
-  return modulePromise;
+  return swapModule ?? txModule();
 }
 
-const termsOut = (terms: any): SwapTermsOut => ({
-  gives: { tokenType: String(terms.gives.tokenType), amount: String(terms.gives.amount) },
-  wants: { tokenType: String(terms.wants.tokenType), amount: String(terms.wants.amount) },
+const termsOut = (terms: SwapTerms & { inputs?: number; outputs?: number }): SwapTermsOut => ({
+  gives: { tokenType: terms.gives.tokenType, amount: String(terms.gives.amount) },
+  wants: { tokenType: terms.wants.tokenType, amount: String(terms.wants.amount) },
   ...(Number.isInteger(terms.inputs) ? { inputs: terms.inputs } : {}),
   ...(Number.isInteger(terms.outputs) ? { outputs: terms.outputs } : {}),
 });
@@ -69,7 +54,7 @@ export async function sameOffer(a: string, b: string): Promise<boolean> {
 }
 
 interface OpenWallet {
-  wallet: any;
+  wallet: SwapWallet;
   /** Settles when the wallet has caught up; a failure is kept for the next caller. */
   synced: Promise<void>;
   isSynced: boolean;
@@ -171,7 +156,7 @@ export function lockStateFile(path: string | undefined): void {
       try { owner = Number(readFileSync(lock, 'utf8').trim()); } catch { /* removed meanwhile */ }
       if (owner && owner !== process.pid && alive(owner)) {
         throw new Error(`NIGHTGATE_SWAP_STATE_FILE ${path} is in use by another process (pid ${owner}); give every MCP server its own state file, ` +
-          `or delete ${lock} if that process is no MCP server`);
+          `or delete ${lock} if that process is no MCP server`, { cause: err });
       }
       try { unlinkSync(lock); } catch { /* removed meanwhile */ }
     }
@@ -181,28 +166,21 @@ export function lockStateFile(path: string | undefined): void {
 }
 
 /** The halves an earlier process left in the file, each revertable through the wallet from its bytes. */
-async function restoreHalves(path: string | undefined, wallet: any): Promise<void> {
+async function restoreHalves(path: string | undefined, wallet: SwapWallet): Promise<void> {
   if (!path) return;
   let text: string;
   try {
     text = await readFile(path, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return;
-    throw new Error(`pending halves ${path} is not readable: ${(err as Error).message}`);
+    throw new Error(`pending halves ${path} is not readable: ${(err as Error).message}`, { cause: err });
   }
   let rows: Array<StoredHalf & { id: string }>;
-  try { rows = JSON.parse(text); } catch { throw new Error(`pending halves ${path} is not JSON; move it aside`); }
+  try { rows = JSON.parse(text) as typeof rows; } catch { throw new Error(`pending halves ${path} is not JSON; move it aside`); }
   for (const { id, ...rest } of rows) {
     if (pending.has(id) || typeof rest.bytes !== 'string') continue;
     if (rest.jobId && rest.jobSession) rememberJob(rest.jobId, rest.jobSession);
-    pending.set(id, {
-      ...rest,
-      restored: true,
-      revert: async () => {
-        if (typeof wallet.revert !== 'function') throw new Error('reverting a half of an earlier process needs @odatano/nightgate-tx >= 0.20.0 next to the MCP server');
-        await wallet.revert(rest.bytes);
-      },
-    });
+    pending.set(id, { ...rest, restored: true, revert: () => wallet.revert(rest.bytes) });
   }
 }
 
@@ -213,14 +191,14 @@ async function readState(path: string | undefined): Promise<string | undefined> 
     return text.length > 0 ? text : undefined;
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return undefined;
-    throw new Error(`swap wallet state ${path} is not readable: ${(err as Error).message}`);
+    throw new Error(`swap wallet state ${path} is not readable: ${(err as Error).message}`, { cause: err });
   }
 }
 
 /** The state holds the wallet's coins, so it is written readable by the owner only. */
-async function writeState(path: string | undefined, wallet: any): Promise<void> {
+async function writeState(path: string | undefined, wallet: SwapWallet): Promise<void> {
   if (!path) return;
-  await writePrivate(path, String(await wallet.serializeState()));
+  await writePrivate(path, await wallet.serializeState());
 }
 
 /** Saved state of a builder's NIGHT coins, next to the swap wallet's state file. */
@@ -244,7 +222,7 @@ export async function writePrivateStates(config: NightgateMcpConfig, states: Rec
 }
 
 async function openWallet(config: NightgateMcpConfig): Promise<OpenWallet> {
-  await ensureSeed(config);
+  const seedHex = await ensureSeed(config);
   const indexer = await walletIndexer(config);
   if (!indexer) throw new Error(NO_INDEXER);
   lockStateFile(config.swapStateFile);
@@ -253,7 +231,7 @@ async function openWallet(config: NightgateMcpConfig): Promise<OpenWallet> {
       const { createSwapWallet } = await loadSwapModule();
       const walletState = await readState(config.swapStateFile);
       const wallet = await createSwapWallet({
-        seedHex: config.seedHex,
+        seedHex,
         networkId: config.network,
         ...indexer,
         ...(config.nodeUrl ? { nodeUrl: config.nodeUrl } : {}),
@@ -283,7 +261,7 @@ async function openWallet(config: NightgateMcpConfig): Promise<OpenWallet> {
 }
 
 /** The wallet once it has caught up; a wallet that needs longer than `waitMs` says so instead of blocking the call. */
-export async function syncedWallet(config: NightgateMcpConfig, waitMs: number): Promise<any> {
+export async function syncedWallet(config: NightgateMcpConfig, waitMs: number): Promise<SwapWallet> {
   const entry = await openWallet(config);
   if (!entry.isSynced && !entry.syncError) {
     await Promise.race([entry.synced, new Promise((resolve) => setTimeout(resolve, waitMs))]);
@@ -308,16 +286,12 @@ export const SYNC_WAIT_MS = 20_000;
  * The one shielded wallet of this process, for a builder: `synced` waits for its coins like the swap
  * tools do, otherwise it is only open. The builders share its sync and its view of the coins.
  */
-export async function processWallet(config: NightgateMcpConfig, synced: boolean): Promise<any> {
-  const wallet = synced ? await syncedWallet(config, SYNC_WAIT_MS) : (await openWallet(config)).wallet;
-  if (!wallet.shieldedWallet) {
-    throw new Error('a contract call from this wallet needs @odatano/nightgate-tx >= 0.19.0 next to the MCP server (npm install @odatano/nightgate-tx@latest)');
-  }
-  return wallet;
+export async function processWallet(config: NightgateMcpConfig, synced: boolean): Promise<SwapWallet> {
+  return synced ? syncedWallet(config, SYNC_WAIT_MS) : (await openWallet(config)).wallet;
 }
 
 /** Saves the wallet after a build reserved coins; a failed save is caught up by the next one. */
-export async function saveWalletState(config: NightgateMcpConfig, wallet: any): Promise<void> {
+export async function saveWalletState(config: NightgateMcpConfig, wallet: SwapWallet): Promise<void> {
   await writeState(config.swapStateFile, wallet).catch(() => { /* the next save carries it */ });
 }
 
@@ -325,12 +299,12 @@ export async function swapWalletInfo(config: NightgateMcpConfig): Promise<Record
   const entry = await openWallet(config);
   const { wallet } = entry;
   const base = {
-    address: String(wallet.address),
-    coinPublicKey: String(wallet.coinPublicKey),
-    encryptionPublicKey: String(wallet.encryptionPublicKey),
+    address: wallet.address,
+    coinPublicKey: wallet.coinPublicKey,
+    encryptionPublicKey: wallet.encryptionPublicKey,
     network: config.network,
-    maxInputs: Number(wallet.maxInputs),
-    provingMode: String(wallet.provingMode),
+    maxInputs: wallet.maxInputs,
+    provingMode: wallet.provingMode,
     synced: entry.isSynced,
     resumedFromState: entry.resumed,
   };
@@ -339,8 +313,8 @@ export async function swapWalletInfo(config: NightgateMcpConfig): Promise<Record
     await Promise.race([entry.synced, new Promise((resolve) => setTimeout(resolve, SYNC_WAIT_MS))]);
     if (!entry.isSynced) return { ...base, syncingSeconds: Math.round((Date.now() - entry.startedAt) / 1000) };
   }
-  const coins: Array<{ tokenType: string; amount: bigint }> = await wallet.coins();
-  const pendingByType: Record<string, bigint> = await wallet.pendingBalances();
+  const coins = await wallet.coins();
+  const pendingByType = await wallet.pendingBalances();
   const byType = new Map<string, { balance: bigint; coins: number; pending: bigint }>();
   for (const c of coins) {
     const t = byType.get(c.tokenType) ?? { balance: 0n, coins: 0, pending: 0n };
@@ -360,10 +334,8 @@ export async function swapWalletInfo(config: NightgateMcpConfig): Promise<Record
     ...(p.closedAt ? { closedAt: new Date(p.closedAt).toISOString() } : {}), ...(p.chainStatus ? { chainStatus: p.chainStatus } : {}), ...p.terms,
   }));
   // the SDK's own list of what is reserved, with the instant it stops waiting for each coin
-  const reserved: unknown[] | undefined = typeof wallet.pending === 'function'
-    ? (await wallet.pending()).map((c: { tokenType: string; amount: bigint; ttl: string | null }) => ({ tokenType: c.tokenType, amount: c.amount.toString(), ttl: c.ttl }))
-    : undefined;
-  return { ...base, synced: true, tokens, pendingHalves, ...(reserved ? { reserved } : {}) };
+  const reserved = (await wallet.pending()).map((c) => ({ tokenType: c.tokenType, amount: c.amount.toString(), ttl: c.ttl }));
+  return { ...base, synced: true, tokens, pendingHalves, reserved };
 }
 
 /** How long a closed offer's half stays before its coins come back on their own: a swap taken just before the close may still land. */
@@ -418,12 +390,12 @@ export async function buildOffer(config: NightgateMcpConfig, input: { give: Swap
   const half = await wallet.buildHalf({ give: input.give, want: input.want, bind: input.bind !== false });
   const terms = termsOut(half.terms);
   const id = halfId(half.halfB64);
-  pending.set(id, { revert: half.revert, terms, role: 'maker', bytes: half.halfB64, builtAt: Date.now() });
+  pending.set(id, { revert: () => half.revert(), terms, role: 'maker', bytes: half.halfB64, builtAt: Date.now() });
   schedulePersist();
   await writeState(config.swapStateFile, wallet).catch(() => { /* the half is built; the state follows at the next save */ });
   return {
-    id, ...(half.offer ? { offer: half.offer } : {}), halfB64: half.halfB64, bound: half.bound === true,
-    serializedBytes: Number(half.serializedBytes), terms, buildMs: Date.now() - t0,
+    id, ...(half.offer ? { offer: half.offer } : {}), halfB64: half.halfB64, bound: half.bound,
+    serializedBytes: half.serializedBytes, terms, buildMs: Date.now() - t0,
   };
 }
 
@@ -449,17 +421,14 @@ export async function buildTransfer(config: NightgateMcpConfig, input: { tokenTy
   const t0 = Date.now();
   setStage('syncing the wallet');
   const wallet = await syncedWallet(config, SYNC_WAIT_MS);
-  if (typeof wallet.buildTransfer !== 'function') {
-    throw new Error('transfers need @odatano/nightgate-tx >= 0.17.0 next to the MCP server (npm install @odatano/nightgate-tx@latest)');
-  }
   setStage('proving');
   const built = await wallet.buildTransfer({ tokenType: input.tokenType, amount: input.amount, to: input.to, bind: input.bind !== false });
-  const terms: TransferTermsOut = { tokenType: String(built.terms.tokenType), amount: String(built.terms.amount), to: String(built.terms.to) };
+  const terms: TransferTermsOut = { tokenType: built.terms.tokenType, amount: String(built.terms.amount), to: built.terms.to };
   const id = halfId(built.txB64);
-  pending.set(id, { revert: built.revert, terms, role: 'transfer', bytes: built.txB64, builtAt: Date.now() });
+  pending.set(id, { revert: () => built.revert(), terms, role: 'transfer', bytes: built.txB64, builtAt: Date.now() });
   schedulePersist();
   await writeState(config.swapStateFile, wallet).catch(() => { /* the transfer is built; the state follows at the next save */ });
-  return { id, transferTxB64: built.txB64, bound: built.bound === true, serializedBytes: Number(built.serializedBytes), inputs: Number(built.inputs), terms, buildMs: Date.now() - t0 };
+  return { id, transferTxB64: built.txB64, bound: built.bound, serializedBytes: built.serializedBytes, inputs: built.inputs, terms, buildMs: Date.now() - t0 };
 }
 
 export interface TakenOfferOut {
@@ -480,10 +449,10 @@ export async function takeOffer(config: NightgateMcpConfig, input: { offer: stri
   const taken = await wallet.takeOffer({ offer: input.offer, ...(input.expect ? { expect: input.expect } : {}) });
   const terms = termsOut(taken.terms);
   const id = halfId(taken.takerHalfB64);
-  pending.set(id, { revert: taken.revert, terms, role: 'taker', bytes: taken.takerHalfB64, builtAt: Date.now(), halves: { makerHalfB64: taken.makerHalfB64, takerHalfB64: taken.takerHalfB64 } });
+  pending.set(id, { revert: () => taken.revert(), terms, role: 'taker', bytes: taken.takerHalfB64, builtAt: Date.now(), halves: { makerHalfB64: taken.makerHalfB64, takerHalfB64: taken.takerHalfB64 } });
   schedulePersist();
   await writeState(config.swapStateFile, wallet).catch(() => { /* as above */ });
-  return { id, makerHalfB64: taken.makerHalfB64, takerHalfB64: taken.takerHalfB64, bound: taken.bound === true, terms, buildMs: Date.now() - t0 };
+  return { id, makerHalfB64: taken.makerHalfB64, takerHalfB64: taken.takerHalfB64, bound: taken.bound, terms, buildMs: Date.now() - t0 };
 }
 
 /** Releases the coins of a half built here that is not going to be handed over. */
@@ -501,7 +470,7 @@ export async function revertHalf(config: NightgateMcpConfig, id: string): Promis
 // no process holds it any more. Only for a closed offer: an open one could still be taken.
 export async function revertOffer(config: NightgateMcpConfig, offerId: string, row: { status?: unknown; offer?: unknown }): Promise<{ offerId: string; id?: string; reverted: true }> {
   const held = [...pending.entries()].find(([, p]) => p.offerId === offerId);
-  const status = String(row.status ?? '');
+  const status = typeof row.status === 'string' ? row.status : '';
   if (status === 'filled') {
     if (held) { pending.delete(held[0]); schedulePersist(); }
     throw new Error(`offer ${offerId} filled: the swap landed and spent the half's coins, nothing to revert`);
@@ -510,7 +479,6 @@ export async function revertOffer(config: NightgateMcpConfig, offerId: string, r
   if (held) return { offerId, ...(await revertHalf(config, held[0])) };
   if (typeof row.offer !== 'string' || !row.offer) throw new Error(`offer ${offerId} carries no half to revert`);
   const entry = await openWallet(config);
-  if (typeof entry.wallet.revert !== 'function') throw new Error('reverting from the board needs @odatano/nightgate-tx >= 0.20.0 next to the MCP server');
   await entry.wallet.revert(row.offer);
   await writeState(config.swapStateFile, entry.wallet).catch(() => { /* as above */ });
   return { offerId, reverted: true };
@@ -556,15 +524,9 @@ export async function settleHalfJob(config: NightgateMcpConfig, jobId: string, j
 }
 
 /** Lists a bound contract call whose `$coin` arguments reserved coins, so they come back if it never lands. */
-export async function trackCall(config: NightgateMcpConfig, wallet: any, txB64: string, terms: CallTermsOut): Promise<string> {
+export async function trackCall(config: NightgateMcpConfig, wallet: SwapWallet, txB64: string, terms: CallTermsOut): Promise<string> {
   const id = halfId(txB64);
-  pending.set(id, {
-    revert: async () => {
-      if (typeof wallet.revert !== 'function') throw new Error('releasing the coins of a call needs @odatano/nightgate-tx >= 0.20.0 next to the MCP server');
-      await wallet.revert(txB64);
-    },
-    terms, role: 'call', bytes: txB64, builtAt: Date.now(),
-  });
+  pending.set(id, { revert: () => wallet.revert(txB64), terms, role: 'call', bytes: txB64, builtAt: Date.now() });
   schedulePersist();
   await writeState(config.swapStateFile, wallet).catch(() => { /* the call is listed; the state follows at the next save */ });
   return id;
@@ -595,14 +557,14 @@ export function settleBoardRows(result: unknown): void {
   const value = (result as { value?: unknown })?.value;
   const rows = Array.isArray(result) ? result : Array.isArray(value) ? value : [result];
   for (const row of rows) {
-    const { offerId, status, closedAt, expiresAt } = (row ?? {}) as { offerId?: unknown; status?: unknown; closedAt?: unknown; expiresAt?: unknown };
+    const { offerId, status, closedAt, expiresAt } = (row ?? {}) as { offerId?: unknown; status?: unknown; closedAt?: string | null; expiresAt?: string | null };
     if (typeof offerId !== 'string' || typeof status !== 'string') continue;
     for (const [id, half] of pending) {
       if (half.offerId !== offerId) continue;
       if (status === 'filled') { pending.delete(id); schedulePersist(); continue; }
       half.boardStatus = status;
       if (status === 'expired' || status === 'retired') {
-        const stamp = Date.parse(String(closedAt ?? expiresAt ?? ''));
+        const stamp = Date.parse(closedAt ?? expiresAt ?? '');
         half.closedAt = Number.isFinite(stamp) ? stamp : (half.closedAt ?? Date.now());
         schedulePersist();
       }
@@ -619,12 +581,12 @@ export async function closeSwapWallet(): Promise<void> {
   pending.clear();
   halvesFile = undefined;
   if (!current) return;
-  try { await (await current).wallet.close?.(); } catch { /* best effort */ }
+  try { await (await current).wallet.close(); } catch { /* best effort */ }
 }
 
 /** Test seam: replace the module the swap functions load. */
 export function __setSwapModuleForTests(mod: TxSwapModule | undefined): void {
-  modulePromise = mod ? Promise.resolve(mod) : undefined;
+  swapModule = mod;
   open = undefined;
   pending.clear();
   halvesFile = undefined;

@@ -12,6 +12,7 @@ NIGHTGATE instance, and which versions it needs.
 | `ODATANO_ACCESS_USER` / `_PASSWORD` | unset | Basic auth of a direct instance |
 | `NIGHTGATE_SEED_HEX` | unset | Seed for local building and swaps: 128 hex characters, a 64-byte BIP39 seed; never a tool argument |
 | `NIGHTGATE_SEED_FILE` | `~/.nightgate-mcp/seed` | Where the seed is kept when `NIGHTGATE_SEED_HEX` is unset; created on first use, readable by the owner only |
+| `NIGHTGATE_TX_DIR` | `~/.nightgate-mcp/tx` | The one directory the tool arguments `file` and `outFile` read and write. Created on first use, readable by the owner only. An absolute path, `~` is not expanded. Never the directory of the seed file or of `NIGHTGATE_SWAP_STATE_FILE`, under any spelling or link: the server refuses to start |
 | `NIGHTGATE_NETWORK` | `preprod` | Network of the local builder |
 | `NIGHTGATE_INDEXER_HTTP_URL` / `_WS_URL` | unset | A Midnight indexer of your own; the wallet syncs from it. With `NIGHTGATE_NODE_URL` as well the builders read the chain from both instead of the API. A gateway key needs none: the wallet syncs through the gateway's indexer lane (`/indexer/api/v4/graphql`, 1 unit per query, 5 per WebSocket session) |
 | `NIGHTGATE_NODE_URL` | unset | A Midnight node of your own, for builders that read your indexer. There is no default: Midnight retired its hosted preprod and mainnet hosts |
@@ -25,8 +26,7 @@ NIGHTGATE instance, and which versions it needs.
 Also: `NIGHTGATE_SERVICE_PATH` (`/odata/v4/midnight`),
 `NIGHTGATE_VERIFY_SERVICE_PATH` (the state reads; `/odata/v4/midnight-verify`,
 the service path when `ODATANO_ACCESS_USER` or an `ngat_` grant is set),
-`NIGHTGATE_INDEXER_SERVICE_PATH` (`/odata/v4/midnight-indexer`; a server below
-0.35.0 needs `/api/v1/nightgate` and `/api/v1/indexer`), `ODATANO_ANALYTICS_URL`,
+`NIGHTGATE_INDEXER_SERVICE_PATH` (`/odata/v4/midnight-indexer`), `ODATANO_ANALYTICS_URL`,
 `NIGHTGATE_ZK_CONFIG_BASE_URL` (prover keys of `attestation-vault-32`; default
 `<base>/zk-config/attestation-vault-32`), `NIGHTGATE_ZK_CACHE_DIR`.
 
@@ -54,9 +54,9 @@ contract deployed before keeps its ledger 8 verifier keys; `call_contract` build
 on it with the package version compiled for ledger 8, installed under its own
 name (npm tag `ledger8`). `get_board_status` names the version a server runs.
 `@odatano/nightgate-tx` comes with the package; minting also needs `@odatano/contract-token-factory`
-next to it. The free state reads need `NIGHTGATE_PUBLIC_VERIFY=true` on an own
+0.3 next to it. The free state reads need `NIGHTGATE_PUBLIC_VERIFY=true` on an own
 instance that is reached without credentials. What an older server lacks per version:
-[CHANGELOG](CHANGELOG.md).
+[CHANGELOG](../CHANGELOG.md).
 
 Local building needs ONE `@midnightntwrk/ledger-v9` in the install
 (`npm ls @midnightntwrk/ledger-v9`). `expected instance of ...` means two:

@@ -67,7 +67,7 @@ test('a half of an earlier process keeps the session its job is read under, and 
   __setSwapModuleForTests({
     createSwapWallet: async () => ({
       ...wallet(), address: 'mn_shield-addr_test1own', coinPublicKey: 'c'.repeat(64), encryptionPublicKey: 'e'.repeat(64), maxInputs: 4, provingMode: 'wasm',
-      async sync() {}, async coins() { return []; }, async pendingBalances() { return {}; }, async spendable() { return 0n; }, async close() {},
+      async sync() {}, async coins() { return []; }, async pending() { return []; }, async pendingBalances() { return {}; }, async spendable() { return 0n; }, async close() {},
     }),
   });
   try {

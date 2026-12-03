@@ -5,10 +5,11 @@ import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { builderChainOptions, canSyncWallet, NO_INDEXER, walletIndexer, type NightgateMcpConfig } from './config.js';
-import { txExport } from './tx-module.js';
+import { contractCall, txModule } from './tx-module.js';
 import { ensureSeed } from './seed.js';
 import { setStage } from './jobs.js';
 import { processWallet, readPrivateStates, readUnshieldedState, SYNC_WAIT_MS, trackCall, writePrivateStates, writeUnshieldedState } from './swap.js';
+import type { BuiltTransaction, CreateTxBuilderInput, ShieldedWalletInstance, SwapWallet, TxBuilder } from '@odatano/nightgate-tx/txbuilder';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -50,9 +51,9 @@ export interface ContractCallBuild {
 }
 
 interface PackageBuilder {
-  builder: any;
+  builder: TxBuilder;
   /** The process wallet the builder balances from; a builder on a wallet that was replaced is closed. */
-  shieldedWallet: unknown;
+  shieldedWallet: ShieldedWalletInstance | undefined;
   /** Settles when the builder's own NIGHT coins caught up; only for a builder that syncs them. */
   synced?: Promise<void>;
   isSynced: boolean;
@@ -66,24 +67,26 @@ const builders = new Map<string, Promise<PackageBuilder>>();
 async function dropBuilder(id: string): Promise<void> {
   const entry = builders.get(id);
   builders.delete(id);
-  if (entry) await (await entry).builder.close?.().catch(() => { /* its wallet is gone already */ });
+  if (entry) await (await entry).builder.close().catch(() => { /* its wallet is gone already */ });
 }
 
-async function getPackageBuilder(config: NightgateMcpConfig, packageName: string, shieldedWallet: unknown, mode: BuilderMode): Promise<PackageBuilder> {
+async function getPackageBuilder(
+  config: NightgateMcpConfig, seedHex: string, packageName: string, shieldedWallet: ShieldedWalletInstance | undefined, mode: BuilderMode,
+): Promise<PackageBuilder> {
   const id = `${packageName}|${mode}`;
   const cached = builders.get(id);
   if (cached) {
     const entry = await cached;
     if (entry.shieldedWallet === shieldedWallet && !entry.syncError) return entry;
     // another call may have replaced it while this one waited
-    if (builders.get(id) !== cached) return getPackageBuilder(config, packageName, shieldedWallet, mode);
+    if (builders.get(id) !== cached) return getPackageBuilder(config, seedHex, packageName, shieldedWallet, mode);
     // the stale one closes in the background, so the new one is in the map before anything else waits
     builders.delete(id);
-    void entry.builder.close?.().catch(() => { /* its wallet is gone already */ });
+    void entry.builder.close().catch(() => { /* its wallet is gone already */ });
   }
   const entry = (async (): Promise<PackageBuilder> => {
-    const createTxBuilder = await txExport<(opts: Record<string, unknown>) => Promise<any>>('createTxBuilder', 'contract calls', '0.12.2');
-    let chain: Record<string, unknown>;
+    const { createTxBuilder } = await txModule();
+    let chain: ReturnType<typeof builderChainOptions>;
     let walletState: { unshielded: string } | undefined;
     if (mode === 'coins') {
       const indexer = await walletIndexer(config);
@@ -94,8 +97,8 @@ async function getPackageBuilder(config: NightgateMcpConfig, packageName: string
     } else {
       chain = builderChainOptions(config);
     }
-    const opts: Record<string, unknown> = {
-      seedHex: config.seedHex,
+    const opts: CreateTxBuilderInput = {
+      seedHex,
       networkId: config.network,
       ...chain,
       ...(shieldedWallet ? { shieldedWallet } : {}),
@@ -160,9 +163,7 @@ async function releaseNight(call: Holder): Promise<void> {
   const id = `${call.packageName}|coins`;
   const entry = builders.get(id);
   if (!entry) return;
-  const { builder } = await entry;
-  if (typeof builder.revert === 'function') await builder.revert(call.txB64);
-  else await dropBuilder(id);
+  await (await entry).builder.revert(call.txB64);
 }
 
 /** The NIGHT gate of a payment built outside a package builder. */
@@ -189,7 +190,7 @@ export function nightCallSent(txB64: string, jobId: unknown): void {
 }
 
 /** The builder once its NIGHT coins caught up; one that needs longer than the tool waits says so. */
-async function syncedBuilder(entry: PackageBuilder, started: number): Promise<any> {
+async function syncedBuilder(entry: PackageBuilder, started: number): Promise<TxBuilder> {
   if (!entry.isSynced && !entry.syncError) await Promise.race([entry.synced, new Promise((r) => setTimeout(r, SYNC_WAIT_MS))]);
   if (entry.syncError) throw new Error(`the wallet's NIGHT coins could not sync: ${entry.syncError.message}`);
   if (!entry.isSynced) {
@@ -199,8 +200,8 @@ async function syncedBuilder(entry: PackageBuilder, started: number): Promise<an
 }
 
 /** What the synced wallet holds free of the colours a call asked for, for a shortfall message. */
-async function shortfallText(wallet: any, coins: Array<{ tokenType: string; amount: string }>): Promise<string> {
-  const held: Array<{ tokenType: string; amount: bigint }> = await wallet.coins();
+async function shortfallText(wallet: SwapWallet, coins: Array<{ tokenType: string; amount: string }>): Promise<string> {
+  const held = await wallet.coins();
   const asked = coins.map((c) => `${c.amount} of ${c.tokenType}`).join(', ');
   const free = coins.map((c) => {
     const own = held.filter((h) => h.tokenType === c.tokenType);
@@ -210,14 +211,17 @@ async function shortfallText(wallet: any, coins: Array<{ tokenType: string; amou
   return `the wallet cannot fund the $coin argument (${asked}): synced, it holds ${free}; coins of a half or call that has not landed are reserved (get_swap_wallet lists them)`;
 }
 
+/** A JSON scalar as text; anything else is empty, so the format check after it refuses it. */
+const scalarText = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'bigint' ? String(v) : '');
+
 const hexBytes = (hex: unknown, what: string): Uint8Array => {
-  const h = String(hex ?? '').trim().toLowerCase().replace(/^0x/, '');
+  const h = scalarText(hex).trim().toLowerCase().replace(/^0x/, '');
   if (!/^([0-9a-f]{2})+$/.test(h)) throw new Error(`${what} must be hex`);
   return new Uint8Array(Buffer.from(h, 'hex'));
 };
 
 const atoms = (raw: unknown, what: string, positive: boolean): bigint => {
-  const text = String(raw ?? '').trim();
+  const text = scalarText(raw).trim();
   if (!(positive ? /^[1-9]\d*$/ : /^\d+$/).test(text)) throw new Error(`${what} must be a ${positive ? 'positive' : 'non-negative'} integer`);
   return BigInt(text);
 };
@@ -238,7 +242,7 @@ export function coerceArgs(args: unknown[], coins: Array<{ tokenType: string; am
       }
       if ('$coin' in o) {
         const c = (o.$coin ?? {}) as Record<string, unknown>;
-        const tokenType = String(c.tokenType ?? '').trim().toLowerCase();
+        const tokenType = scalarText(c.tokenType).trim().toLowerCase();
         if (!HEX64.test(tokenType)) throw new Error(`${path}.$coin.tokenType must be 64 hex characters`);
         const amount = atoms(c.amount, `${path}.$coin.amount`, true).toString();
         coins.push({ tokenType, amount });
@@ -267,7 +271,7 @@ interface PackageWitnesses {
  * this package alone, so the package never sees the seed. None when the package names no module.
  */
 export async function packageWitnesses(config: NightgateMcpConfig, packageName: string, contractAddress: string): Promise<PackageWitnesses | undefined> {
-  const resolveBuilderPackage = await txExport<(input: { package: string; from?: string }) => Promise<{ package: { root: string } }>>('resolveBuilderPackage', 'contract calls', '0.12.2');
+  const { resolveBuilderPackage } = await txModule();
   const { package: { root } } = await resolveBuilderPackage({ package: packageName, from: HERE });
   return witnessesAt(root, packageName, config, contractAddress);
 }
@@ -282,11 +286,12 @@ export async function witnessesAt(root: string, packageName: string, config: Nig
   if (isAbsolute(inside) || inside.startsWith('..') || inside.split(sep).includes('node_modules')) {
     throw new Error(`${packageName}: contract.json witnesses must name a file inside the package`);
   }
-  const mod = await import(pathToFileURL(file).href);
-  const create = mod.createWitnesses ?? mod.default?.createWitnesses;
+  type WitnessFactory = (input: { secret: Uint8Array; network: string; contractAddress: string }) => unknown;
+  const mod = await import(pathToFileURL(file).href) as { createWitnesses?: unknown; default?: { createWitnesses?: unknown } };
+  const create = (mod.createWitnesses ?? mod.default?.createWitnesses) as WitnessFactory | undefined;
   if (typeof create !== 'function') throw new Error(`${packageName}: ${manifest.witnesses} exports no createWitnesses function`);
   const secret = new Uint8Array(createHmac('sha256', Buffer.from(String(config.seedHex), 'hex')).update(`nightgate-mcp witnesses ${packageName}`).digest());
-  const made = await create({ secret, network: config.network, contractAddress });
+  const made: unknown = await create({ secret, network: config.network, contractAddress });
   if (!made || typeof made !== 'object' || typeof (made as PackageWitnesses).witnesses !== 'object' || (made as PackageWitnesses).witnesses === null) {
     throw new Error(`${packageName}: createWitnesses must return { witnesses, privateState? }`);
   }
@@ -335,7 +340,7 @@ async function keepPrivateState(config: NightgateMcpConfig, key: string, state: 
  * `callKey` names the request, so a NIGHT pay-in that is resent is not taken for a second one.
  */
 export async function buildContractCall(config: NightgateMcpConfig, input: ContractCallInput, callKey: string): Promise<ContractCallBuild> {
-  await ensureSeed(config);
+  const seedHex = await ensureSeed(config);
   if (!PACKAGE_NAME.test(input.package)) throw new Error('package must be an npm package name');
   if (config.callPackages && !config.callPackages.includes(input.package)) {
     throw new Error(`package ${input.package} is not in NIGHTGATE_CALL_PACKAGES (${config.callPackages.join(', ')})`);
@@ -362,14 +367,14 @@ export async function buildContractCall(config: NightgateMcpConfig, input: Contr
 
   async function buildGated(): Promise<ContractCallBuild> {
     const t0 = Date.now();
-    let wallet: any = null;
+    let wallet: SwapWallet | undefined;
     if (withIndexer) {
       setStage(coins.length || unshielded ? 'syncing the wallet' : 'opening the wallet');
       wallet = await processWallet(config, coins.length > 0 || unshielded);
     }
     setStage('preparing the builder and prover keys');
     const mode: BuilderMode = unshielded ? 'coins' : 'none';
-    const entry = await getPackageBuilder(config, input.package, wallet?.shieldedWallet, mode);
+    const entry = await getPackageBuilder(config, seedHex, input.package, wallet?.shieldedWallet, mode);
     const b = mode === 'coins' ? await syncedBuilder(entry, t0) : entry.builder;
     const own = await packageWitnesses(config, input.package, contractAddress);
     if (own) stateHold = takeGate(stateGate, callKey, `a call on ${contractAddress.slice(0, 16)}… that may change its private state`, { packageName: input.package });
@@ -379,24 +384,24 @@ export async function buildContractCall(config: NightgateMcpConfig, input: Contr
     const t1 = Date.now();
     setStage('proving');
     const bound = coins.length > 0 || unshielded;
-    let built: any;
+    let built: BuiltTransaction;
     try {
       built = await b.buildSponsorable({
         contractAddress,
-        call: { circuitId: input.circuit, args, witnesses },
+        call: contractCall({ circuitId: input.circuit, args, witnesses }),
         ...(initialPrivateState !== undefined ? { initialPrivateState } : {}),
         bind: bound,
       });
     } catch (err) {
       if (unshielded) await dropBuilder(`${input.package}|coins`);
-      if (coins.length && /InsufficientFunds/i.test(String((err as Error)?.message ?? err))) throw new Error(await shortfallText(wallet, coins));
+      if (wallet && coins.length && /InsufficientFunds/i.test(String((err as Error)?.message ?? err))) throw new Error(await shortfallText(wallet, coins), { cause: err });
       throw err;
     }
-    const txB64 = String(bound ? built.finalizedTxB64 : built.unboundTxB64);
+    const txB64 = built.bound ? built.finalizedTxB64 : built.unboundTxB64;
     const privateState: unknown = built.nextPrivateState;
     if (nightGate) nightGate.txB64 = txB64;
     if (stateHold) stateHold.txB64 = txB64;
-    const pendingId = coins.length
+    const pendingId = wallet && coins.length
       ? await trackCall(config, wallet, txB64, { contractAddress, circuit: input.circuit, coins })
       : undefined;
     const settle = async (outcome: 'landed' | 'failed'): Promise<void> => {
@@ -415,7 +420,7 @@ export async function buildContractCall(config: NightgateMcpConfig, input: Contr
     return {
       txB64,
       bound,
-      serializedBytes: Number(built.serializedBytes ?? 0),
+      serializedBytes: built.serializedBytes,
       buildMs: Date.now() - t0,
       setupMs: t1 - t0,
       proveMs: Date.now() - t1,
@@ -434,6 +439,6 @@ export async function closeContractBuilders(): Promise<void> {
   const open = [...builders.values()];
   builders.clear();
   for (const b of open) {
-    try { await (await b).builder.close?.(); } catch { /* best effort */ }
+    try { await (await b).builder.close(); } catch { /* best effort */ }
   }
 }

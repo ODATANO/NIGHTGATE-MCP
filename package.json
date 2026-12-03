@@ -1,6 +1,6 @@
 {
   "name": "@odatano/nightgate-mcp",
-  "version": "0.24.2",
+  "version": "0.25.0",
   "description": "MCP server exposing NIGHTGATE (Midnight blockchain attestation layer) to AI agents",
   "license": "Apache-2.0",
   "publishConfig": {
@@ -26,11 +26,15 @@
     "start": "node dist/index.js",
     "integration": "npm run build && node --env-file-if-exists=.env scripts/integration-mcp.mjs && node scripts/integration-swap.mjs",
     "live:sponsor-unbound": "npm run build && node --env-file-if-exists=.env scripts/live-sponsor-unbound.mjs",
-    "prepublishOnly": "npm run build",
+    "prepublishOnly": "npm run check:release",
     "live:stdio": "npm run build && node --env-file-if-exists=.env scripts/live-stdio-smoke.mjs",
     "mcp": "node --env-file-if-exists=.env scripts/mcp-cli.mjs",
     "live:field-proof": "npm run build && node --env-file-if-exists=.env scripts/live-field-proof.mjs",
-    "test:unit": "npm run build && node --test \"test/unit/*.test.mjs\""
+    "test:unit": "npm run build && node --test \"test/unit/*.test.mjs\"",
+    "lint": "eslint .",
+    "integration:offline": "node scripts/integration-mcp.mjs && node scripts/integration-swap.mjs",
+    "check:package": "node scripts/check-package.mjs",
+    "check:release": "npm run build && npm run lint && node --test \"test/unit/*.test.mjs\" && npm run integration:offline && npm run check:package"
   },
   "repository": {
     "type": "git",
@@ -48,11 +52,11 @@
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@odatano/nightgate-tx": "^0.26.0",
+    "@odatano/nightgate-tx": "0.27.0",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@odatano/contract-token-factory": ">=0.1.0"
+    "@odatano/contract-token-factory": "^0.3.0"
   },
   "peerDependenciesMeta": {
     "@odatano/contract-token-factory": {
@@ -60,8 +64,12 @@
     }
   },
   "devDependencies": {
-    "@odatano/contract-token-factory": "^0.1.0",
+    "@eslint/js": "10.0.1",
+    "@odatano/contract-token-factory": "^0.3.0",
     "@types/node": "^22.20.7",
-    "typescript": "^5.5.0"
+    "eslint": "10.11.0",
+    "globals": "14.0.0",
+    "typescript": "^5.5.0",
+    "typescript-eslint": "8.70.1"
   }
 }
