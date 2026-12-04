@@ -47,7 +47,8 @@ names what replaced it, for example `compiledArtifactRef is renamed to contractN
 `file` and `outFile` name a file in the transaction directory
 (`NIGHTGATE_TX_DIR`, default `~/.nightgate-mcp/tx`): a file name of letters,
 digits, dot, dash and underscore, or the path of a file directly in that
-directory. No other path is read or written. `outFile` creates a new file and
+directory. A name that ends in a dot or is a Windows device name such as
+`NUL` is refused. No other path is read or written. `outFile` creates a new file and
 never overwrites one; the answer carries its path as `file`. When the file
 cannot be written, the error names the `txId` the built bytes are held under.
 To sponsor a transaction built by another program, put its file into that

@@ -39,6 +39,8 @@ export function heldTx(txId: string): string {
 
 const BASE64_TEXT = /^[A-Za-z0-9+/=\s]+$/;
 const TX_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** A name Windows cannot open: one of its device names, with or without an extension, or a dot at the end. */
+const WINDOWS_UNUSABLE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)|\.$/i;
 /** Largest transaction file that is read, in bytes. */
 const TX_FILE_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -51,6 +53,7 @@ export function txFilePath(dir: string, given: string): string {
   if (name !== basename(path) || !TX_FILE_NAME.test(name)) {
     throw new Error(`${given} is not a file in the transaction directory ${root}: pass a file name of letters, digits, dot, dash and underscore`);
   }
+  if (WINDOWS_UNUSABLE.test(name)) throw new Error(`${given} is a file name Windows cannot open, a device name or one that ends in a dot: pass another name`);
   return path;
 }
 

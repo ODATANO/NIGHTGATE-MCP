@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { NightgateMcpConfig } from './config.js';
 
-const SEED_HEX = /^[0-9a-fA-F]{128}$/;
+export const SEED_HEX = /^[0-9a-fA-F]{128}$/;
 
 export function defaultSeedFile(): string {
   return join(homedir(), '.nightgate-mcp', 'seed');

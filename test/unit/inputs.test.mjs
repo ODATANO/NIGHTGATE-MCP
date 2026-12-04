@@ -100,6 +100,9 @@ test('witnesses come from the module contract.json names, with a secret per seed
   assert.deepEqual(secretOf(a), secretOf(b));
   assert.notDeepEqual(secretOf(a), secretOf(other));
   assert.notEqual(Buffer.from(secretOf(a)).toString('hex'), config.seedHex.slice(0, 64));
+  for (const seedHex of [undefined, '', '11'.repeat(63)]) {
+    await assert.rejects(witnessesAt(root, '@x/contract-pot', { seedHex, network: 'preprod' }, 'cc'.repeat(32)), /the witness secret needs the seed/);
+  }
 });
 
 test('a package without a witnesses module has none; one pointing outside is refused', async () => {

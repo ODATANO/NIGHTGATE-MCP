@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { builderChainOptions, canSyncWallet, NO_INDEXER, walletIndexer, type NightgateMcpConfig } from './config.js';
 import { contractCall, txModule } from './tx-module.js';
-import { ensureSeed } from './seed.js';
+import { ensureSeed, SEED_HEX } from './seed.js';
 import { setStage } from './jobs.js';
 import { processWallet, readPrivateStates, readUnshieldedState, SYNC_WAIT_MS, trackCall, writePrivateStates, writeUnshieldedState } from './swap.js';
 import type { BuiltTransaction, CreateTxBuilderInput, ShieldedWalletInstance, SwapWallet, TxBuilder } from '@odatano/nightgate-tx/txbuilder';
@@ -270,14 +270,20 @@ interface PackageWitnesses {
  * `createWitnesses({ secret, network, contractAddress })`. `secret` is 32 bytes derived from the seed for
  * this package alone, so the package never sees the seed. None when the package names no module.
  */
-export async function packageWitnesses(config: NightgateMcpConfig, packageName: string, contractAddress: string): Promise<PackageWitnesses | undefined> {
+export async function packageWitnesses(wallet: WitnessWallet, packageName: string, contractAddress: string): Promise<PackageWitnesses | undefined> {
   const { resolveBuilderPackage } = await txModule();
   const { package: { root } } = await resolveBuilderPackage({ package: packageName, from: HERE });
-  return witnessesAt(root, packageName, config, contractAddress);
+  return witnessesAt(root, packageName, wallet, contractAddress);
+}
+
+/** The seed a witness secret is derived from, and the network the witnesses are made for. */
+export interface WitnessWallet {
+  seedHex: string;
+  network: string;
 }
 
 /** The witnesses of the package in `root`, as `packageWitnesses` describes them. */
-export async function witnessesAt(root: string, packageName: string, config: NightgateMcpConfig, contractAddress: string): Promise<PackageWitnesses | undefined> {
+export async function witnessesAt(root: string, packageName: string, wallet: WitnessWallet, contractAddress: string): Promise<PackageWitnesses | undefined> {
   const manifest = JSON.parse(await readFile(join(root, 'contract.json'), 'utf8')) as { witnesses?: unknown };
   if (manifest.witnesses === undefined) return undefined;
   if (typeof manifest.witnesses !== 'string' || !manifest.witnesses) throw new Error(`${packageName}: contract.json witnesses must name a module file`);
@@ -290,8 +296,9 @@ export async function witnessesAt(root: string, packageName: string, config: Nig
   const mod = await import(pathToFileURL(file).href) as { createWitnesses?: unknown; default?: { createWitnesses?: unknown } };
   const create = (mod.createWitnesses ?? mod.default?.createWitnesses) as WitnessFactory | undefined;
   if (typeof create !== 'function') throw new Error(`${packageName}: ${manifest.witnesses} exports no createWitnesses function`);
-  const secret = new Uint8Array(createHmac('sha256', Buffer.from(String(config.seedHex), 'hex')).update(`nightgate-mcp witnesses ${packageName}`).digest());
-  const made: unknown = await create({ secret, network: config.network, contractAddress });
+  if (!SEED_HEX.test(wallet.seedHex)) throw new Error(`${packageName}: the witness secret needs the seed, 128 hex characters`);
+  const secret = new Uint8Array(createHmac('sha256', Buffer.from(wallet.seedHex, 'hex')).update(`nightgate-mcp witnesses ${packageName}`).digest());
+  const made: unknown = await create({ secret, network: wallet.network, contractAddress });
   if (!made || typeof made !== 'object' || typeof (made as PackageWitnesses).witnesses !== 'object' || (made as PackageWitnesses).witnesses === null) {
     throw new Error(`${packageName}: createWitnesses must return { witnesses, privateState? }`);
   }
@@ -376,7 +383,7 @@ export async function buildContractCall(config: NightgateMcpConfig, input: Contr
     const mode: BuilderMode = unshielded ? 'coins' : 'none';
     const entry = await getPackageBuilder(config, seedHex, input.package, wallet?.shieldedWallet, mode);
     const b = mode === 'coins' ? await syncedBuilder(entry, t0) : entry.builder;
-    const own = await packageWitnesses(config, input.package, contractAddress);
+    const own = await packageWitnesses({ seedHex, network: config.network }, input.package, contractAddress);
     if (own) stateHold = takeGate(stateGate, callKey, `a call on ${contractAddress.slice(0, 16)}… that may change its private state`, { packageName: input.package });
     const stateKey = `${input.package}|${contractAddress}`;
     const initialPrivateState = own ? (await savedPrivateState(config, stateKey)) ?? own.privateState : undefined;

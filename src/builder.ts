@@ -8,6 +8,7 @@ import { txModule, type TxModule } from './tx-module.js';
 import { keepBuilt, newTxFilePath, type TxBytesInfo } from './built.js';
 import { ensureSeed } from './seed.js';
 import { setStage } from './jobs.js';
+import { oncePerKey } from './once.js';
 import type { CreateTxBuilderInput, TxBuilder } from '@odatano/nightgate-tx/txbuilder';
 import type * as CallsModule from '@odatano/nightgate-tx/calls';
 import type { DocPair, MerkleProof, PreparedCall } from '@odatano/nightgate-tx/calls';
@@ -80,61 +81,45 @@ interface TxModules {
 const modules = new Map<BuildableArtifact, Promise<TxModules>>();
 const builders = new Map<BuildableArtifact, Promise<TxBuilder>>();
 
-async function loadModules(ref: BuildableArtifact = DEFAULT_ARTIFACT): Promise<TxModules> {
-  let entry = modules.get(ref);
-  if (!entry) {
-    entry = (async (): Promise<TxModules> => {
-      const [tx, calls, vault] = await Promise.all([
-        txModule(),
-        import('@odatano/nightgate-tx/calls'),
-        ref === 'attestation-vault-32'
-          ? import('@odatano/nightgate-tx/attestation-vault-32')
-          : import('@odatano/nightgate-tx/attestation-vault'),
-      ]);
-      return { createTxBuilder: tx.createTxBuilder, computeRecordKey: tx.computeRecordKey, calls, Contract: vault.Contract };
-    })();
-    entry.catch(() => modules.delete(ref));
-    modules.set(ref, entry);
-  }
-  return entry;
+function loadModules(ref: BuildableArtifact = DEFAULT_ARTIFACT): Promise<TxModules> {
+  return oncePerKey(modules, ref, async () => {
+    const [tx, calls, vault] = await Promise.all([
+      txModule(),
+      import('@odatano/nightgate-tx/calls'),
+      ref === 'attestation-vault-32'
+        ? import('@odatano/nightgate-tx/attestation-vault-32')
+        : import('@odatano/nightgate-tx/attestation-vault'),
+    ]);
+    return { createTxBuilder: tx.createTxBuilder, computeRecordKey: tx.computeRecordKey, calls, Contract: vault.Contract };
+  });
 }
 
 /** One builder per vault lineage, created on first use: the two slot widths need separate classes, keys and caches. */
 async function getBuilder(config: NightgateMcpConfig, ref: BuildableArtifact = DEFAULT_ARTIFACT): Promise<TxBuilder> {
   const seedHex = await ensureSeed(config);
-  let entry = builders.get(ref);
-  if (!entry) {
-    entry = (async () => {
-      const { createTxBuilder, Contract } = await loadModules(ref);
-      const network = config.network;
-      // An explicit zkConfigBaseUrl pins ONE lineage, so it only applies to
-      // the default ref; anything else derives its own from the server.
-      const zkBase = ref === DEFAULT_ARTIFACT && config.zkConfigBaseUrl
-        ? config.zkConfigBaseUrl
-        : `${config.baseUrl}/zk-config/${ref}`;
-      const opts: CreateTxBuilderInput = {
-        seedHex,
-        networkId: network,
-        ...builderChainOptions(config),
-        zkConfigBaseUrl: zkBase,
-        contractClass: Contract,
-        contractName: ref,
-        cacheDir: join(config.zkCacheDir ?? join(tmpdir(), 'nightgate-mcp-zk'), ref),
-      };
-      if (config.proofServerUrl) {
-        opts.provingMode = 'server';
-        opts.proofServerUrl = config.proofServerUrl;
-      }
-      try {
-        return await createTxBuilder(opts);
-      } catch (err) {
-        builders.delete(ref);
-        throw err;
-      }
-    })();
-    builders.set(ref, entry);
-  }
-  return entry;
+  return oncePerKey(builders, ref, async () => {
+    const { createTxBuilder, Contract } = await loadModules(ref);
+    const network = config.network;
+    // An explicit zkConfigBaseUrl pins ONE lineage, so it only applies to
+    // the default ref; anything else derives its own from the server.
+    const zkBase = ref === DEFAULT_ARTIFACT && config.zkConfigBaseUrl
+      ? config.zkConfigBaseUrl
+      : `${config.baseUrl}/zk-config/${ref}`;
+    const opts: CreateTxBuilderInput = {
+      seedHex,
+      networkId: network,
+      ...builderChainOptions(config),
+      zkConfigBaseUrl: zkBase,
+      contractClass: Contract,
+      contractName: ref,
+      cacheDir: join(config.zkCacheDir ?? join(tmpdir(), 'nightgate-mcp-zk'), ref),
+    };
+    if (config.proofServerUrl) {
+      opts.provingMode = 'server';
+      opts.proofServerUrl = config.proofServerUrl;
+    }
+    return createTxBuilder(opts);
+  });
 }
 
 function hexParam(params: Record<string, string | number>, key: string): string {
@@ -263,17 +248,11 @@ export interface SeedIdentity {
 export async function seedIdentity(config: NightgateMcpConfig): Promise<SeedIdentity> {
   const seedHex = await ensureSeed(config);
   const key = `${config.network}:${createHash('sha256').update(seedHex.toLowerCase()).digest('hex')}`;
-  let entry = identities.get(key);
-  if (!entry) {
-    entry = (async () => {
-      const { deriveIdentity } = await txModule();
-      const id = await deriveIdentity({ seedHex, networkId: config.network });
-      return { attesterId: id.attesterId, shieldedAddress: id.addresses.shielded, ...id.shieldedKeys };
-    })();
-    entry.catch(() => identities.delete(key));
-    identities.set(key, entry);
-  }
-  return entry;
+  return oncePerKey(identities, key, async () => {
+    const { deriveIdentity } = await txModule();
+    const id = await deriveIdentity({ seedHex, networkId: config.network });
+    return { attesterId: id.attesterId, shieldedAddress: id.addresses.shielded, ...id.shieldedKeys };
+  });
 }
 
 /** The caller's attester id (derived from the seed), without building anything. */

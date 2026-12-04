@@ -19,6 +19,16 @@ test('a file argument names a file directly in the transaction directory', () =>
   }
 });
 
+test('a name Windows cannot open is refused on every system', () => {
+  const dir = txDir();
+  for (const given of ['aux', 'NUL', 'Con', 'prn.tx', 'com1.tx', 'LPT9', 'call.tx.', join(dir, 'nul')]) {
+    assert.throws(() => txFilePath(dir, given), /is a file name Windows cannot open/, given);
+  }
+  for (const given of ['console.tx', 'nul-1.tx', 'auxiliary', 'COM10', 'call.tx']) {
+    assert.equal(txFilePath(dir, given), join(dir, given), given);
+  }
+});
+
 test('a transaction file is written once and read back, as text or as bytes', async () => {
   const dir = join(txDir(), 'new');
   const path = await newTxFilePath(dir, 'call.tx');

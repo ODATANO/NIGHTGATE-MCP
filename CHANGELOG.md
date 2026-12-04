@@ -5,6 +5,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The README says which NIGHTGATE the current version needs.
 
+## [0.25.1] - 2026-12-04
+
+Needs NIGHTGATE 0.47.0 and `@odatano/nightgate-tx` 0.27.0.
+
+### Fixed
+
+- A vault tool tries again after the module of its lineage failed to load,
+  where the failure stayed until the server was restarted.
+- `file` and `outFile` refuse a name that ends in a dot or is a Windows
+  device name such as `NUL`: Windows cannot open such a file.
+
 ## [0.25.0] - 2026-12-03
 
 Needs NIGHTGATE 0.47.0 and `@odatano/nightgate-tx` 0.27.0.
