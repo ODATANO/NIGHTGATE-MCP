@@ -1,6 +1,6 @@
 {
   "name": "@odatano/nightgate-mcp",
-  "version": "0.25.1",
+  "version": "0.26.0",
   "description": "MCP server exposing NIGHTGATE (Midnight blockchain attestation layer) to AI agents",
   "license": "Apache-2.0",
   "publishConfig": {
@@ -52,11 +52,11 @@
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@odatano/nightgate-tx": "0.27.0",
+    "@odatano/nightgate-tx": "0.28.0",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@odatano/contract-token-factory": "^0.3.0"
+    "@odatano/contract-token-factory": "^0.4.0"
   },
   "peerDependenciesMeta": {
     "@odatano/contract-token-factory": {
@@ -65,7 +65,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "@odatano/contract-token-factory": "^0.3.0",
+    "@odatano/contract-token-factory": "^0.4.0",
     "@types/node": "^22.20.7",
     "eslint": "10.11.0",
     "globals": "14.0.0",

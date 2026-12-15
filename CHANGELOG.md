@@ -5,6 +5,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The README says which NIGHTGATE the current version needs.
 
+## [0.26.0] - 2026-12-10
+
+Needs NIGHTGATE 0.49.0 and `@odatano/nightgate-tx` 0.28.0.
+
+### Breaking
+
+- `@odatano/nightgate-tx` 0.28.0, on midnight-js 6.0.0 and compact-runtime
+  0.22.0. The prover keys of `/zk-config` match this runtime from NIGHTGATE
+  0.49.0 on. NIGHTGATE 0.47 and 0.48 stay on MCP 0.25.1.
+- The peer range of `@odatano/contract-token-factory` is `^0.4.0`. Its
+  `mint` and `burn` have new verifier keys. A factory deployed from 0.3.0
+  needs a maintenance update of those keys or a new deploy.
+- `call_contract` loads a lineage package compiled with Compact toolchain
+  0.37 or one compiled for ledger 8.
+
+### Changed
+
+- The README quick start pins 0.26.0.
+- The lockfile carries `cross-spawn` 7.1.2, `hono` 4.13.24 and
+  `@hono/node-server` 2.1.11.
+
 ## [0.25.1] - 2026-12-04
 
 Needs NIGHTGATE 0.47.0 and `@odatano/nightgate-tx` 0.27.0.

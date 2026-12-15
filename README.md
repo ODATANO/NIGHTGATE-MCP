@@ -8,7 +8,7 @@
 # @odatano/nightgate-mcp
 
 [![npm](https://img.shields.io/npm/v/@odatano/nightgate-mcp)](https://www.npmjs.com/package/@odatano/nightgate-mcp)
-[![NIGHTGATE](https://img.shields.io/badge/NIGHTGATE-%3E%3D%200.47.0-4b0082)](https://github.com/ODATANO/NIGHTGATE)
+[![NIGHTGATE](https://img.shields.io/badge/NIGHTGATE-%3E%3D%200.49.0-4b0082)](https://github.com/ODATANO/NIGHTGATE)
 [![MCP](https://img.shields.io/badge/MCP-server-2ea44f)](https://modelcontextprotocol.io/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-yellow)](LICENSE)
 
@@ -30,14 +30,14 @@ wallet sign-in, a redeem code, or tADA over x402), then:
   "mcpServers": {
     "nightgate": {
       "command": "npx",
-      "args": ["-y", "@odatano/nightgate-mcp@0.25.1"],
+      "args": ["-y", "@odatano/nightgate-mcp@0.26.0"],
       "env": { "ODATANO_ACCESS_KEY": "oda_..." }
     }
   }
 }
 ```
 
-Claude Code: `claude mcp add nightgate --env ODATANO_ACCESS_KEY=oda_... -- npx -y @odatano/nightgate-mcp@0.25.1`
+Claude Code: `claude mcp add nightgate --env ODATANO_ACCESS_KEY=oda_... -- npx -y @odatano/nightgate-mcp@0.26.0`
 
 Pin the version: `npx` keeps a cached copy, so an unpinned name can start an
 older release.
@@ -62,7 +62,7 @@ Errors carry the server's HTTP status and `code`.
 ## Configuration
 
 [docs/configuration.md](docs/configuration.md): every variable, an own
-NIGHTGATE instance, version requirements. Needs NIGHTGATE >= 0.47.0 on a ledger 9
+NIGHTGATE instance, version requirements. Needs NIGHTGATE >= 0.49.0 on a ledger 9
 network; a network before its fork stays on MCP 0.21.0. `build_sponsorable_transaction`
 builds on contracts deployed after ledger 9. A contract deployed before keeps its ledger 8
 verifier keys; `call_contract` builds on it with the package version compiled for ledger 8,
