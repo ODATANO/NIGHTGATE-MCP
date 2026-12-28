@@ -5,6 +5,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The README says which NIGHTGATE the current version needs.
 
+## [0.27.0] - 2026-12-28
+
+Needs NIGHTGATE 0.49.0, as 0.26.0 does.
+
+### Changed
+
+- `@odatano/nightgate-tx` 0.29.1. A swap offer is checked by the sponsor's
+  rule, and a failed signature or proof frees the coins it had booked.
+- The docs and tool texts name 20 minutes or more for the first sync of the
+  shielded coins from genesis.
+- The README quick start pins 0.27.0.
+- The lockfile carries `hono` 4.13.28.
+- Lint runs on `eslint` 10.17.0 and `typescript-eslint` 8.77.0, with the
+  fixed `minimatch`.
+
 ## [0.26.0] - 2026-12-15
 
 Needs NIGHTGATE 0.49.0 and `@odatano/nightgate-tx` 0.28.0.

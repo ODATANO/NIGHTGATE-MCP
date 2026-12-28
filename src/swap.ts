@@ -273,7 +273,7 @@ export async function syncedWallet(config: NightgateMcpConfig, waitMs: number): 
   if (!entry.isSynced) {
     const seconds = Math.round((Date.now() - entry.startedAt) / 1000);
     throw new Error(
-      `the swap wallet is still syncing its shielded coins (${seconds} s so far; a first sync from genesis takes about 5 minutes` +
+      `the swap wallet is still syncing its shielded coins (${seconds} s so far; a first sync from genesis can take 20 minutes or more` +
       `${config.swapStateFile ? '' : ', set NIGHTGATE_SWAP_STATE_FILE to resume after a restart'}); call again shortly`);
   }
   return entry.wallet;

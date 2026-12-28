@@ -631,7 +631,7 @@ export function registerTools(server: McpServer, client: NightgateClient, config
         'offer expired or was retired 15 minutes ago and that went into no job is released here on its own (released). ' +
         'Unshielded, under `unshielded`: the address a sender pays NIGHT to (mn_addr_...) and per token type, NIGHT ' +
         'first, the balance of the free coins, their number and `reserved`, what a payment built here holds until it ' +
-        'landed. A first sync of the shielded coins from genesis takes about 5 minutes, during which the answer is ' +
+        'landed. A first sync of the shielded coins from genesis can take 20 minutes or more, during which the answer is ' +
         '{ synced: false, syncingSeconds }: call again; the unshielded coins sync in seconds. Spends nothing.',
       inputSchema: toolInput({}),
     },
@@ -1130,7 +1130,7 @@ export function registerTools(server: McpServer, client: NightgateClient, config
         '{"$uint":"<n>"}, and {"$coin":{"tokenType","amount"}} for a shielded coin the circuit receives, ' +
         'funded from this wallet, the one get_swap_wallet shows (a gateway key syncs it through the gateway, ' +
         'a direct instance needs NIGHTGATE_INDEXER_HTTP_URL and _WS_URL; the tool waits up to 20 s for its sync, ' +
-        'a first sync from genesis takes about 5 minutes). {"$night":"<atoms>"} is a NIGHT amount the circuit ' +
+        'a first sync from genesis can take 20 minutes or more). {"$night":"<atoms>"} is a NIGHT amount the circuit ' +
         'takes from this wallet (receiveUnshielded, a deposit or a stake): the wallet syncs its NIGHT coins ' +
         'and pays them in, the sponsor adds only the fee; set payUnshielded when the amount is no argument. ' +
         'Needs allowUnshieldedOffers on the grant; one pay-in runs at a time. A payout the circuit makes to this wallet (sendUnshielded, ' +

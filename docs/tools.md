@@ -195,7 +195,7 @@ the host and the reason the indexer gave.
    once their swaps land (the change and the wanted coins). While a half can
    still land the wallet is worth balance plus pending; a half can give only
    from balance, and `revert_swap_offer` moves a dropped half back into it.
-   The first call starts the sync of the shielded coins (about 5 minutes from
+   The first call starts the sync of the shielded coins (20 minutes or more from
    genesis, seconds with `NIGHTGATE_SWAP_STATE_FILE`). With offers posted from
    this server it reads their state in one `listSwapOffers` call. `unshielded`
    carries the address a sender pays NIGHT to and per token type, NIGHT first,
