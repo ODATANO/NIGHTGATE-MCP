@@ -77,7 +77,7 @@ What `next` says on a failed job follows `errorCode`:
 | Case | Codes | What to do |
 |---|---|---|
 | On chain, not applied | `CHAIN_EXECUTION_FAILED`, `CHAIN_EXECUTION_FAILED_UNCONFIRMED`, `TX_FAILED` | Usually another call changed the same contract in that block. Run the tool again; it builds against the new state |
-| Nothing on chain | `BROADCAST_NOT_INCLUDED`, `POOL_INVALID`, `REJECTED`, `SPONSOR_ATTEMPT_REJECTED`, a node reject such as `1010/104`. On a job without `txId` also `LEASE_EXPIRED`, `NETWORK_OR_TIMEOUT`, `PROCESS_RESTART_BEFORE_BROADCAST`, `PROCESS_RESTART_BEFORE_EXECUTION`, `SPONSOR_DUST_UNAVAILABLE`, `SPONSOR_POLICY_UNAVAILABLE`, `SUBMIT_INTENT_TIMEOUT`, `WORKER_ROTATING` | Run the tool again with the same arguments; it builds a new transaction |
+| Nothing on chain | `BROADCAST_NOT_INCLUDED`, `POOL_INVALID`, `REJECTED`, `SPONSOR_ATTEMPT_REJECTED`, a node reject such as `1010/104`. On a job without `txId` also `LEASE_EXPIRED`, `NETWORK_OR_TIMEOUT`, `PROCESS_RESTART_BEFORE_BROADCAST`, `PROCESS_RESTART_BEFORE_EXECUTION`, `SPONSOR_DUST_UNAVAILABLE`, `SPONSOR_POLICY_UNAVAILABLE`, `SUBMIT_INTENT_TIMEOUT`, `WALLET_NOT_SYNCED`, `WORKER_ROTATING` | Run the tool again with the same arguments; it builds a new transaction |
 | Nothing sent | Any other code on a job without `txId` | Fix what `errorMessage` names, then run the tool again |
 | Possibly on chain | Any other code on a job with `txId` | Run `check`, or look at `get_swap_wallet` for coins, before running the tool again: a new run sends a new transaction |
 

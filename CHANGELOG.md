@@ -5,6 +5,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The README says which NIGHTGATE the current version needs.
 
+## [0.28.0] - 2027-01-01
+
+Needs NIGHTGATE 0.49.0, as 0.27.0 does.
+
+### Fixed
+
+- A repeated call under an `idempotencyKey` whose job is already done
+  answers with the job's `result`, its transaction and, for a failed job,
+  its error code. NIGHTGATE 0.52.0 and later name only the job and its
+  status at the start, so the tool reads the status of such a job once.
+- A done job whose status cannot be read says so in `next` and
+  `statusError`.
+
+### Changed
+
+- `@odatano/nightgate-tx` 0.31.0.
+- A job that failed with `WALLET_NOT_SYNCED` counts as nothing sent, and
+  `next` says to run the tool again. NIGHTGATE 0.53.0 ends a job with this
+  code when the wallet did not reach the chain tip.
+- The README quick start pins 0.28.0.
+- The lockfile carries `ws` 8.23.4.
+
 ## [0.27.0] - 2026-12-28
 
 Needs NIGHTGATE 0.49.0, as 0.26.0 does.

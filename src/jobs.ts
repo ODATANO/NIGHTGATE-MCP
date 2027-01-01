@@ -34,6 +34,9 @@ function chainPending(job: Record<string, unknown>): boolean {
   return job.status === 'succeeded' && job.chainStatus === 'pending';
 }
 
+/** A job that still runs, or whose block or receipt is still to come. */
+const open = (job: Record<string, unknown>): boolean => !settled(job) || receiptPending(job) || chainPending(job);
+
 /**
  * What a job did on chain: `landed`, `failed` (refused, failed, or sent and then failed or dropped on chain),
  * or `unknown` while it runs. A server that reports no chain status counts a succeeded job as landed.
@@ -250,7 +253,7 @@ const REFUSED_BY_CHAIN = new Set(['BROADCAST_NOT_INCLUDED', 'POOL_INVALID', 'REJ
 /** Codes of a failed job that stopped before it sent a transaction. */
 const NOT_SENT = new Set([
   'LEASE_EXPIRED', 'NETWORK_OR_TIMEOUT', 'PROCESS_RESTART_BEFORE_BROADCAST', 'PROCESS_RESTART_BEFORE_EXECUTION',
-  'SPONSOR_DUST_UNAVAILABLE', 'SPONSOR_POLICY_UNAVAILABLE', 'SUBMIT_INTENT_TIMEOUT', 'WORKER_ROTATING',
+  'SPONSOR_DUST_UNAVAILABLE', 'SPONSOR_POLICY_UNAVAILABLE', 'SUBMIT_INTENT_TIMEOUT', 'WALLET_NOT_SYNCED', 'WORKER_ROTATING',
 ]);
 /** A reject of the node by its own number, such as 1010/104: no block took the transaction. */
 const NODE_REJECT = /^10(10(\/\d+)?|14|16)$/;
@@ -328,12 +331,15 @@ export async function awaitJob(
   const deadline = Date.now() + JOB_MAX_WAIT_MS;
   let job: Record<string, unknown> = start;
   let statusError: string | undefined;
-  while ((!settled(job) || receiptPending(job) || chainPending(job)) && Date.now() < deadline) {
+  // The answer of a start names no result and no error code, so a job that is done at its start is read once too.
+  let read = false;
+  while ((!read || open(job)) && Date.now() < deadline) {
     if (extra?.signal.aborted) break;
     setStage(jobStage(job.status));
     const t0 = Date.now();
     try {
       job = { ...job, ...await readJob(client, config, jobId, sessionId) };
+      read = true;
       statusError = undefined;
     } catch (err) {
       statusError = err instanceof Error ? err.message : String(err);
@@ -341,15 +347,22 @@ export async function awaitJob(
       if (err instanceof NightgateApiError && err.status < 500 && err.status !== 429) break;
     }
     // a server that answered at once did not wait: pause before asking again
-    if (Date.now() - t0 < 1_000) await sleep(3_000);
+    if ((!read || open(job)) && Date.now() - t0 < 1_000) await sleep(3_000);
   }
-  return outcome(job, check, statusError, repeat);
+  return outcome(job, check, statusError, repeat, read);
 }
 
-function outcome(job: Record<string, unknown>, check: JobCheck | undefined, statusError: string | undefined, repeat: Repeat): Record<string, unknown> {
+function outcome(job: Record<string, unknown>, check: JobCheck | undefined, statusError: string | undefined, repeat: Repeat, read: boolean): Record<string, unknown> {
   const { sessionId: _s, result, ...rest } = job;
   const out: Record<string, unknown> = { ...rest };
   if (result !== undefined && result !== null) out.result = result;
+  if (!read && settled(job)) {
+    // Without its status the job names neither its result nor why it failed, so no other next step can be told.
+    out.next = 'The job is done, but its status could not be read, so this answer has no result. Run this tool again with the same arguments to read it; it submits nothing new.';
+    if (statusError) out.statusError = statusError;
+    if (check) out.check = check;
+    return out;
+  }
   if (!settled(job)) {
     out.status = 'pending';
     out.next = 'The job runs on. Run this tool again with the same arguments to wait for it; it submits nothing new.';

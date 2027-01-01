@@ -109,6 +109,35 @@ test('awaitJob waits until the block confirmed any job, and names a chain failur
   assert.equal(client.calls.length, 2);
 });
 
+test('a job that is done at its start is read once, so a repeat under the same key has its result', async () => {
+  const result = { txId: 'ab'.repeat(32) };
+  const client = fakeClient([{ jobId: 'j-done', kind: 'sponsorUnbound', status: 'succeeded', chainStatus: 'success', result }]);
+  const job = await awaitJob(client, { timeoutMs: 30_000 }, { jobId: 'j-done', status: 'succeeded', deduplicated: true }, undefined);
+  assert.equal(client.calls.length, 1);
+  assert.equal(client.calls[0].action, 'getJobStatus');
+  assert.deepEqual(job.result, result);
+  assert.equal(job.deduplicated, true);
+  assert.equal(job.next, undefined);
+});
+
+test('a job that failed before this call gets its error code from the status read', async () => {
+  const client = fakeClient([{ jobId: 'j-old', status: 'failed', errorCode: 'WALLET_NOT_SYNCED', errorMessage: 'the wallet did not reach the tip', txId: null }]);
+  const job = await awaitJob(client, undefined, { jobId: 'j-old', status: 'failed', deduplicated: true }, undefined);
+  assert.equal(job.errorCode, 'WALLET_NOT_SYNCED');
+  assert.match(job.next, /^Nothing is on chain\. Run the tool again with the same arguments/);
+});
+
+test('a done job whose status cannot be read says that its result is missing', async () => {
+  const check = { tool: 'get_swap_wallet', args: {} };
+  const client = fakeClient([new NightgateApiError(404, 'JOB_NOT_FOUND', 'no such job')]);
+  const job = await awaitJob(client, undefined, { jobId: 'j-gone', status: 'failed', deduplicated: true }, undefined, check);
+  assert.equal(client.calls.length, 1);
+  assert.match(job.next, /^The job is done, but its status could not be read/);
+  assert.equal(job.statusError, 'no such job');
+  assert.equal(job.result, undefined);
+  assert.deepEqual(job.check, check);
+});
+
 test('a server answer like 503 with a code is a refusal, not a lost answer', async () => {
   const client = fakeClient([new NightgateApiError(503, 'SPONSOR_POLICY_EMPTY', 'no sponsor policy'), { jobId: 'never' }]);
   await assert.rejects(startSponsored(client, 'k-503', undefined, async (k) => ({ action: 'x', body: { k } })), (err) => err.code === 'SPONSOR_POLICY_EMPTY');
@@ -186,7 +215,7 @@ test('a failed job says by its code whether the same call may run again', async 
     assert.match(out.next, /on-chain but its contract call did not apply/, errorCode);
     assert.equal(out.check, undefined);
   }
-  for (const errorCode of ['BROADCAST_NOT_INCLUDED', 'LEASE_EXPIRED', 'SPONSOR_DUST_UNAVAILABLE', 'WORKER_ROTATING', '1010/104', '1010', '1014', '1016']) {
+  for (const errorCode of ['BROADCAST_NOT_INCLUDED', 'LEASE_EXPIRED', 'SPONSOR_DUST_UNAVAILABLE', 'WALLET_NOT_SYNCED', 'WORKER_ROTATING', '1010/104', '1010', '1014', '1016']) {
     const out = await failed({ errorCode, txId: null });
     assert.match(out.next, /^Nothing is on chain\. Run the tool again with the same arguments/, errorCode);
     assert.equal(out.check, undefined);
@@ -208,7 +237,7 @@ test('a failed job says by its code whether the same call may run again', async 
 test('a code that says nothing was sent is not trusted on a job that names a transaction', async () => {
   const check = { tool: 'get_swap_wallet', args: {} };
   const txId = 'ab'.repeat(32);
-  for (const errorCode of ['LEASE_EXPIRED', 'NETWORK_OR_TIMEOUT', 'WORKER_ROTATING', 'SUBMIT_INTENT_TIMEOUT', 'PROCESS_RESTART_BEFORE_BROADCAST', 'SPONSOR_DUST_UNAVAILABLE']) {
+  for (const errorCode of ['LEASE_EXPIRED', 'NETWORK_OR_TIMEOUT', 'WALLET_NOT_SYNCED', 'WORKER_ROTATING', 'SUBMIT_INTENT_TIMEOUT', 'PROCESS_RESTART_BEFORE_BROADCAST', 'SPONSOR_DUST_UNAVAILABLE']) {
     assert.equal(failureKind({ errorCode }), 'not-on-chain', errorCode);
     const out = await awaitJob(fakeClient([]), undefined, { jobId: 'j-late', status: 'failed', errorCode, txId }, undefined, check);
     assert.match(out.next, /^The transaction may be on chain\. Run the call in `check` first/, errorCode);
